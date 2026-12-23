@@ -203,4 +203,29 @@ ament_export_dependencies(
 
 ament_export_include_directories(include)
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+
+  add_executable(multibeam_smoke_test src/sensors/multibeam_smoke_test.cpp)
+  target_compile_features(multibeam_smoke_test PUBLIC cxx_std_17)
+  target_link_libraries(multibeam_smoke_test ${PROJECT_NAME}_multibeam_protocol)
+  install(TARGETS multibeam_smoke_test DESTINATION lib/${PROJECT_NAME})
+
+  ament_add_gtest(test_multibeam_ping_protocol
+    test/test_multibeam_ping_protocol.cpp
+    src/sensors/multibeam_ping_protocol.cpp)
+  target_include_directories(test_multibeam_ping_protocol PRIVATE include)
+
+  ament_add_gtest(test_thruster_mapper
+    test/test_thruster_mapper.cpp
+    src/thrusters/thruster_mapper.cpp)
+  target_include_directories(test_thruster_mapper PRIVATE include)
+  target_compile_definitions(test_thruster_mapper PRIVATE
+    CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+
+  # It includes the source file to reach the functions that are private to it.
+  ament_add_gtest(test_dvla50_parser test/test_dvla50_parser.cpp)
+  target_link_libraries(test_dvla50_parser ${PROJECT_NAME})
+endif()
+
 ament_package()
