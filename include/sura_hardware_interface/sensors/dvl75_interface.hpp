@@ -102,8 +102,7 @@ private:
 
   std::mutex data_mutex_;
 
-  std::chrono::steady_clock::time_point last_rx_time_{
-    std::chrono::steady_clock::now()};
+  std::chrono::steady_clock::time_point last_rx_time_{};
 
   double last_vx_{0.0};
   double last_vy_{0.0};

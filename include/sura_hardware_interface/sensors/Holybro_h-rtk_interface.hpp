@@ -64,8 +64,7 @@ private:
 
   std::mutex data_mutex_;
 
-  std::chrono::steady_clock::time_point last_rx_time_{
-    std::chrono::steady_clock::now()};
+  std::chrono::steady_clock::time_point last_rx_time_{};
 
   bool have_seq_{false};
   uint32_t last_seq_{0};

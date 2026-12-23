@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -60,6 +62,10 @@ private:
 
   int32_t last_sample_time_sec_{0};
   uint32_t last_sample_time_nanosec_{0};
+
+  // Not cleared in cleanup(): starting the sensor again does not make a frozen IMU valid.
+  std::array<float, 6> last_real_sample_{};
+  std::chrono::steady_clock::time_point last_change_time_{};
 };
 
 }  // namespace sura_hardware_interface

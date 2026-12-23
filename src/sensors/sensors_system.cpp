@@ -1,14 +1,15 @@
 #include "sura_hardware_interface/sensors/sensors_system.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
 
 #include "pluginlib/class_list_macros.hpp"
-#include "pluginlib/exceptions.hpp"
 
 namespace sura_hardware_interface
 {
@@ -17,6 +18,21 @@ namespace
 {
 
 const rclcpp::Logger kLogger = rclcpp::get_logger("SensorsSystem");
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+// A sensor that has not given valid data for this time is started again.
+constexpr std::chrono::seconds kRestartAfter{3};
+
+constexpr std::chrono::milliseconds kSupervisorPeriod{500};
+constexpr int kDiagnosticsEveryPeriods = 4;  // 2 s
+
+void set_all(std::unordered_map<std::string, double> & states, const double value)
+{
+  for (auto & state : states) {
+    state.second = value;
+  }
+}
 
 }  // namespace
 
@@ -27,6 +43,13 @@ SensorsSystem::SensorsSystem()
 {
 }
 
+SensorsSystem::~SensorsSystem()
+{
+  stop_supervisor();
+  stop_sensor_threads();
+  stop_sim_spin_thread();
+}
+
 std::string SensorsSystem::parameter_or(
   const std::unordered_map<std::string, std::string> & parameters,
   const std::string & name,
@@ -34,13 +57,6 @@ std::string SensorsSystem::parameter_or(
 {
   const auto it = parameters.find(name);
   return it == parameters.end() ? default_value : it->second;
-}
-
-bool SensorsSystem::has_parameter(
-  const hardware_interface::ComponentInfo & component,
-  const std::string & name)
-{
-  return component.parameters.find(name) != component.parameters.end();
 }
 
 double SensorsSystem::component_double_parameter_or(
@@ -80,54 +96,29 @@ hardware_interface::CallbackReturn SensorsSystem::on_init(
   sensors_.reserve(info_.sensors.size());
 
   for (const auto & sensor_info : info_.sensors) {
-    if (!has_parameter(sensor_info, "interface")) {
-      RCLCPP_ERROR(
-        kLogger,
-        "Sensor '%s' has no required parameter 'interface'",
-        sensor_info.name.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
-    }
-
-    const std::string interface_name = sensor_info.parameters.at("interface");
-
-    pluginlib::UniquePtr<SensorInterfaceBase> sensor_interface;
-
-    try {
-      sensor_interface =
-        sensor_interface_loader_.createUniqueInstance(interface_name);
-    } catch (const pluginlib::PluginlibException & e) {
-      RCLCPP_ERROR(
-        kLogger,
-        "Failed to create interface '%s' for sensor '%s': %s",
-        interface_name.c_str(),
-        sensor_info.name.c_str(),
-        e.what());
-      return hardware_interface::CallbackReturn::ERROR;
-    }
-
     auto sensor = std::make_unique<SensorInstance>();
     sensor->info = sensor_info;
-    sensor->interface = std::move(sensor_interface);
 
+    // A wrong sensor is left out, but its state interfaces are still exported so that the
+    // controller manager and the other sensors start as usual.
     try {
-      sensor->read_rate_hz = component_double_parameter_or(
-        sensor_info,
-        "read_rate_hz",
-        0.0);
+      sensor->interface =
+        sensor_interface_loader_.createUniqueInstance(sensor_info.parameters.at("interface"));
+      sensor->read_rate_hz = component_double_parameter_or(sensor_info, "read_rate_hz", 0.0);
+      sensor->use_thread = sensor->read_rate_hz > 0.0;
     } catch (const std::exception & e) {
       RCLCPP_ERROR(
         kLogger,
-        "Invalid read_rate_hz for sensor '%s': %s",
+        "Sensor '%s' is disabled. Check its parameters 'interface' and 'read_rate_hz': %s",
         sensor_info.name.c_str(),
         e.what());
-      return hardware_interface::CallbackReturn::ERROR;
+      sensor->interface.reset();
+      sensor->health.store(DeviceHealth::BadConfig);
     }
 
-    sensor->use_thread = sensor->read_rate_hz > 0.0;
-
     for (const auto & state_interface : sensor_info.state_interfaces) {
-      sensor->control_states[state_interface.name] = 0.0;
-      sensor->read_states[state_interface.name] = 0.0;
+      sensor->control_states[state_interface.name] = kNaN;
+      sensor->read_states[state_interface.name] = kNaN;
     }
 
     for (auto & state : sensor->control_states) {
@@ -175,6 +166,7 @@ SensorsSystem::export_command_interfaces()
 hardware_interface::CallbackReturn SensorsSystem::on_configure(
   const rclcpp_lifecycle::State &)
 {
+  stop_supervisor();
   stop_sensor_threads();
   stop_sim_spin_thread();
 
@@ -185,17 +177,14 @@ hardware_interface::CallbackReturn SensorsSystem::on_configure(
   }
 
   for (auto & sensor : sensors_) {
-    if (!sensor->interface->initialize(
-          sensor->info,
-          info_,
-          environment_,
-          sim_node_))
-    {
+    sensor->backoff.reset();
+    if (sensor->interface && !initialize_sensor(*sensor)) {
+      sensor->health.store(DeviceHealth::Down);
+      sensor->backoff.failed();
       RCLCPP_ERROR(
         kLogger,
-        "Failed to initialize sensor '%s'",
+        "Sensor '%s' could not be initialized. The rest go on; it will be retried.",
         sensor->info.name.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
     }
   }
 
@@ -216,12 +205,11 @@ hardware_interface::CallbackReturn SensorsSystem::on_activate(
   }
 
   for (auto & sensor : sensors_) {
-    if (!sensor->interface->activate()) {
+    if (sensor->interface && sensor->initialized && !start_sensor(*sensor)) {
       RCLCPP_ERROR(
         kLogger,
-        "Failed to activate sensor '%s'",
+        "Sensor '%s' could not be activated. The rest go on; it will be retried.",
         sensor->info.name.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
     }
   }
 
@@ -232,6 +220,7 @@ hardware_interface::CallbackReturn SensorsSystem::on_activate(
   }
 
   start_sensor_threads();
+  start_supervisor();
 
   RCLCPP_INFO(kLogger, "SensorsSystem activated");
 
@@ -243,16 +232,19 @@ hardware_interface::CallbackReturn SensorsSystem::on_deactivate(
 {
   is_active_ = false;
 
+  stop_supervisor();
   stop_sensor_threads();
   stop_sim_spin_thread();
 
   for (auto & sensor : sensors_) {
-    if (!sensor->interface->deactivate()) {
-      RCLCPP_ERROR(
-        kLogger,
-        "Failed to deactivate sensor '%s'",
-        sensor->info.name.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
+    if (!sensor->interface || !sensor->initialized) {
+      continue;
+    }
+    sensor->started.store(false);
+    if (!call_device(
+        kLogger, sensor->info.name, "deactivate", [&]() {return sensor->interface->deactivate();}))
+    {
+      RCLCPP_WARN(kLogger, "Failed to deactivate sensor '%s'", sensor->info.name.c_str());
     }
   }
 
@@ -266,17 +258,12 @@ hardware_interface::CallbackReturn SensorsSystem::on_cleanup(
 {
   is_active_ = false;
 
+  stop_supervisor();
   stop_sensor_threads();
   stop_sim_spin_thread();
 
   for (auto & sensor : sensors_) {
-    if (!sensor->interface->cleanup()) {
-      RCLCPP_ERROR(
-        kLogger,
-        "Failed to cleanup sensor '%s'",
-        sensor->info.name.c_str());
-      return hardware_interface::CallbackReturn::ERROR;
-    }
+    stop_sensor(*sensor);
   }
 
   reset_states();
@@ -295,12 +282,12 @@ hardware_interface::CallbackReturn SensorsSystem::on_shutdown(
 {
   is_active_ = false;
 
+  stop_supervisor();
   stop_sensor_threads();
   stop_sim_spin_thread();
 
   for (auto & sensor : sensors_) {
-    (void)sensor->interface->deactivate();
-    (void)sensor->interface->cleanup();
+    stop_sensor(*sensor);
   }
 
   reset_states();
@@ -323,7 +310,7 @@ hardware_interface::CallbackReturn SensorsSystem::on_error(
 void SensorsSystem::start_sensor_threads()
 {
   for (auto & sensor : sensors_) {
-    if (!sensor->use_thread) {
+    if (!sensor->interface || !sensor->use_thread) {
       continue;
     }
 
@@ -360,19 +347,125 @@ void SensorsSystem::stop_sensor_threads()
   }
 }
 
+bool SensorsSystem::initialize_sensor(SensorInstance & sensor)
+{
+  sensor.initialized = call_device(
+    kLogger, sensor.info.name, "initialize",
+    [&]() {return sensor.interface->initialize(sensor.info, info_, environment_, sim_node_);});
+  if (!sensor.initialized) {
+    // Release whatever it had opened before failing.
+    (void)call_device(
+      kLogger, sensor.info.name, "cleanup", [&]() {return sensor.interface->cleanup();});
+  }
+  return sensor.initialized;
+}
+
+bool SensorsSystem::start_sensor(SensorInstance & sensor)
+{
+  const bool ok =
+    (sensor.initialized || initialize_sensor(sensor)) &&
+    call_device(
+    kLogger, sensor.info.name, "activate", [&]() {return sensor.interface->activate();});
+
+  if (!ok) {
+    stop_sensor(sensor);
+    sensor.health.store(DeviceHealth::Down);
+    sensor.backoff.failed();
+    return false;
+  }
+
+  sensor.last_good_read = std::chrono::steady_clock::now();
+  sensor.started.store(true);
+  return true;
+}
+
+void SensorsSystem::stop_sensor(SensorInstance & sensor)
+{
+  sensor.started.store(false);
+  if (!sensor.interface || !sensor.initialized) {
+    return;
+  }
+
+  (void)call_device(
+    kLogger, sensor.info.name, "deactivate", [&]() {return sensor.interface->deactivate();});
+  (void)call_device(
+    kLogger, sensor.info.name, "cleanup", [&]() {return sensor.interface->cleanup();});
+  sensor.initialized = false;
+}
+
+void SensorsSystem::supervise_sensor(SensorInstance & sensor)
+{
+  if (!sensor.started.load()) {
+    if (sensor.backoff.due()) {
+      (void)start_sensor(sensor);
+    }
+    return;
+  }
+
+  // In simulation there is nothing to open again: the subscriptions recover by themselves.
+  if (
+    sensor.health.load() == DeviceHealth::Working ||
+    sensor.interface->manages_connection() ||
+    environment_ == "sim")
+  {
+    return;
+  }
+
+  if (std::chrono::steady_clock::now() - sensor.last_good_read > kRestartAfter) {
+    stop_sensor(sensor);
+    sensor.backoff.failed();
+  }
+}
+
+void SensorsSystem::read_sensor(
+  SensorInstance & sensor,
+  std::unordered_map<std::string, double> & states)
+{
+  const bool ok = call_device(
+    kLogger, sensor.info.name, "read", [&]() {return sensor.interface->read(states);});
+  const auto previous = sensor.health.load();
+
+  if (ok) {
+    sensor.last_good_read = std::chrono::steady_clock::now();
+    if (previous != DeviceHealth::Working) {
+      sensor.backoff.reset();
+      sensor.health.store(DeviceHealth::Working);
+      if (previous == DeviceHealth::Down) {
+        RCLCPP_INFO(kLogger, "Sensor '%s' is working again", sensor.info.name.c_str());
+      }
+    }
+    return;
+  }
+
+  if (!sensor.interface->manages_connection()) {
+    set_all(states, kNaN);
+  }
+
+  if (previous == DeviceHealth::Working) {
+    sensor.health.store(DeviceHealth::Down);
+    RCLCPP_WARN(
+      kLogger,
+      "Sensor '%s' gives no valid data. It stops being published until it recovers.",
+      sensor.info.name.c_str());
+  } else if (
+    previous == DeviceHealth::Starting &&
+    std::chrono::steady_clock::now() - sensor.last_good_read > kRestartAfter)
+  {
+    sensor.health.store(DeviceHealth::Down);
+    RCLCPP_WARN(
+      kLogger,
+      "Sensor '%s' has started but gives no valid data. It will be retried.",
+      sensor.info.name.c_str());
+  }
+}
+
 void SensorsSystem::sensor_read_loop(SensorInstance * sensor)
 {
-  if (!sensor) {
-    return;
-  }
-
-  const double rate_hz = sensor->read_rate_hz;
-
-  if (rate_hz <= 0.0) {
-    return;
-  }
-
-  const auto period = std::chrono::duration<double>(1.0 / rate_hz);
+  const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+    std::chrono::duration<double>(1.0 / sensor->read_rate_hz));
+  // A sensor that is down does not need to be checked at its full rate.
+  const auto down_period = std::max<std::chrono::steady_clock::duration>(
+    period, std::chrono::milliseconds(100));
   auto next_time = std::chrono::steady_clock::now();
 
   std::unordered_map<std::string, double> local_states;
@@ -383,8 +476,14 @@ void SensorsSystem::sensor_read_loop(SensorInstance * sensor)
   }
 
   while (sensor->read_thread_running.load()) {
-    const bool ok = sensor->interface->read(local_states);
-    sensor->last_read_ok.store(ok);
+    supervise_sensor(*sensor);
+
+    const bool started = sensor->started.load();
+    if (started) {
+      read_sensor(*sensor, local_states);
+    } else {
+      set_all(local_states, kNaN);
+    }
 
     {
       std::lock_guard<std::mutex> lock(sensor->states_mutex);
@@ -393,10 +492,65 @@ void SensorsSystem::sensor_read_loop(SensorInstance * sensor)
       }
     }
 
-    next_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-      period);
+    next_time += started ? period : down_period;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - next_time > std::chrono::seconds(1)) {
+      next_time = now;  // starting a sensor can take seconds: do not read in a burst to catch up
+    }
 
     std::this_thread::sleep_until(next_time);
+  }
+}
+
+void SensorsSystem::start_supervisor()
+{
+  if (sensors_.empty() || supervisor_thread_.joinable()) {
+    return;
+  }
+
+  if (!diagnostics_) {
+    diagnostics_ = std::make_unique<DeviceDiagnostics>("sensors_system_diagnostics", "Sensors");
+  }
+  supervisor_running_ = true;
+  supervisor_thread_ = std::thread([this]() {supervisor_loop();});
+}
+
+void SensorsSystem::stop_supervisor()
+{
+  {
+    std::lock_guard<std::mutex> lock(supervisor_mutex_);
+    supervisor_running_ = false;
+  }
+  supervisor_wakeup_.notify_all();
+
+  if (supervisor_thread_.joinable()) {
+    supervisor_thread_.join();
+  }
+}
+
+void SensorsSystem::supervisor_loop()
+{
+  int periods = 0;
+  std::unique_lock<std::mutex> lock(supervisor_mutex_);
+
+  while (supervisor_running_) {
+    for (auto & sensor : sensors_) {
+      if (sensor->interface && !sensor->use_thread) {
+        std::lock_guard<std::mutex> interface_lock(sensor->interface_mutex);
+        supervise_sensor(*sensor);
+      }
+    }
+
+    if (periods++ % kDiagnosticsEveryPeriods == 0) {
+      std::vector<DeviceDiagnostics::Entry> devices;
+      devices.reserve(sensors_.size());
+      for (const auto & sensor : sensors_) {
+        devices.emplace_back(sensor->info.name, sensor->health.load());
+      }
+      diagnostics_->publish(devices);
+    }
+
+    supervisor_wakeup_.wait_for(lock, kSupervisorPeriod);
   }
 }
 
@@ -451,19 +605,17 @@ hardware_interface::return_type SensorsSystem::read(
       if (lock.owns_lock()) {
         sensor->update_control_states();
       }
-    } else {
-      sensor->last_read_ok.store(sensor->interface->read(sensor->read_states));
-      sensor->update_control_states();
+      continue;
     }
 
-    if (!sensor->last_read_ok.load()) {
-      RCLCPP_WARN_THROTTLE(
-        kLogger,
-        clock_,
-        2000,
-        "Last read failed for sensor '%s'",
-        sensor->info.name.c_str());
+    // If the supervisor is starting it right now, it is still down: do not wait for it.
+    const std::unique_lock<std::mutex> lock(sensor->interface_mutex, std::try_to_lock);
+    if (lock.owns_lock() && sensor->started.load()) {
+      read_sensor(*sensor, sensor->read_states);
+    } else {
+      set_all(sensor->read_states, kNaN);
     }
+    sensor->update_control_states();
   }
 
   return hardware_interface::return_type::OK;
@@ -481,15 +633,12 @@ void SensorsSystem::reset_states()
   for (auto & sensor : sensors_) {
     std::lock_guard<std::mutex> lock(sensor->states_mutex);
 
-    for (auto & state : sensor->control_states) {
-      state.second = 0.0;
-    }
+    set_all(sensor->control_states, kNaN);
+    set_all(sensor->read_states, kNaN);
 
-    for (auto & state : sensor->read_states) {
-      state.second = 0.0;
+    if (sensor->health.load() != DeviceHealth::BadConfig) {
+      sensor->health.store(DeviceHealth::Starting);
     }
-
-    sensor->last_read_ok.store(true);
   }
 }
 

@@ -31,6 +31,9 @@ public:
   bool cleanup() override;
   bool read(std::unordered_map<std::string, double> & states) override;
 
+  // It has its own reconnection, and the broadcaster reports its state.
+  bool manages_connection() const override {return true;}
+
 private:
   static constexpr std::size_t kMaxDetections = 64;
 
@@ -51,6 +54,9 @@ private:
   void handle_attitude_report(const multibeam::AttitudeReport & data);
   void handle_water_stats(const multibeam::WaterStats & data);
   void publish_states(std::unordered_map<std::string, double> & states);
+  void publish_debug_states(
+    std::unordered_map<std::string, double> & states,
+    const std::chrono::steady_clock::time_point & now);
   void set_state(std::unordered_map<std::string, double> & states, const std::string & name, double value);
   uint64_t now_utc_ms() const;
 
@@ -60,6 +66,7 @@ private:
 
   std::string sensor_name_;
   std::string environment_{"real"};
+  bool debug_{false};
   std::string ip_address_{"192.168.1.86"};
   int port_{62312};
 

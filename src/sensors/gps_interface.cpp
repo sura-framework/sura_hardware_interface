@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,10 @@ namespace
 {
 
 const rclcpp::Logger kLogger = rclcpp::get_logger("GpsInterface");
+
+#ifdef TARGET_RASPBERRY
+constexpr std::chrono::seconds kSilenceTimeout{3};
+#endif
 
 bool baudrate_to_speed(const int baudrate, speed_t & speed)
 {
@@ -271,7 +276,13 @@ bool GpsInterface::read(std::unordered_map<std::string, double> & states)
       return false;
     }
 
-    read_from_serial();
+    // A GPS without a fix also sends messages, so silence means that it is not connected.
+    const auto now = std::chrono::steady_clock::now();
+    if (read_from_serial()) {
+      last_rx_time_ = now;
+    } else if (now - last_rx_time_ > kSilenceTimeout) {
+      return false;
+    }
 
     if (protocol_ == "nmea") {
       std::string line;

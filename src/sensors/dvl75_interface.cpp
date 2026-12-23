@@ -205,7 +205,8 @@ bool DvlInterface::activate()
   {
     std::lock_guard<std::mutex> lock(data_mutex_);
 
-    last_rx_time_ = std::chrono::steady_clock::now();
+    // Not valid until the first message arrives.
+    last_rx_time_ = std::chrono::steady_clock::time_point{};
 
     last_vx_ = 0.0;
     last_vy_ = 0.0;
@@ -268,22 +269,6 @@ bool DvlInterface::read(std::unordered_map<std::string, double> & states)
     std::chrono::duration<double>(now - last_rx_time_).count();
 
   if (age_s > timeout_s_) {
-    set_state_if_exists(states, "linear_velocity.x", 0.0);
-    set_state_if_exists(states, "linear_velocity.y", 0.0);
-    set_state_if_exists(states, "linear_velocity.z", 0.0);
-
-    set_state_if_exists(states, "angular_velocity.x", 0.0);
-    set_state_if_exists(states, "angular_velocity.y", 0.0);
-    set_state_if_exists(states, "angular_velocity.z", 0.0);
-
-    set_state_if_exists(states, "distance_z", 0.0);
-    set_state_if_exists(states, "confidence", 0.0);
-
-    set_state_if_exists(states, "gps.latitude", 0.0);
-    set_state_if_exists(states, "gps.longitude", 0.0);
-    set_state_if_exists(states, "gps.altitude", 0.0);
-    set_state_if_exists(states, "gps.valid", 0.0);
-
     return false;
   }
 

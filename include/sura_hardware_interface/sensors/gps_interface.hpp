@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -78,6 +79,7 @@ private:
   double last_longitude_{0.0};
   double last_altitude_{0.0};
   double last_valid_{0.0};
+  std::chrono::steady_clock::time_point last_rx_time_{};
 };
 
 }  // namespace sura_hardware_interface

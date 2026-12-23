@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -17,17 +19,22 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/state.hpp"
 
+#include "sura_hardware_interface/component_health.hpp"
 #include "sura_hardware_interface/sensors/sensor_interface_base.hpp"
 
 namespace sura_hardware_interface
 {
 
+/// Reads all the sensors of the robot. Each sensor is independent: if one fails, at startup or
+/// later, it is marked as down, its states become NaN (so its broadcaster stops publishing) and
+/// it is started again in the background. The other sensors go on working.
 class SensorsSystem : public hardware_interface::SystemInterface
 {
 public:
   RCLCPP_SHARED_PTR_DEFINITIONS(SensorsSystem)
 
   SensorsSystem();
+  ~SensorsSystem() override;
 
   hardware_interface::CallbackReturn on_init(
     const hardware_interface::HardwareInfo & info) override;
@@ -97,7 +104,17 @@ private:
     std::atomic_bool read_thread_running{false};
     std::thread read_thread;
 
-    std::atomic_bool last_read_ok{true};
+    std::atomic<DeviceHealth> health{DeviceHealth::Starting};
+
+    // Used by the thread that starts the sensor again: its read thread or, for the sensors
+    // that are read in the control loop, the supervisor.
+    bool initialized{false};
+    std::atomic_bool started{false};
+    RetryBackoff backoff;
+    std::chrono::steady_clock::time_point last_good_read{};
+
+    // Only for the sensors read in the control loop, which never waits for it.
+    std::mutex interface_mutex;
   };
 
   void start_sensor_threads();
@@ -106,7 +123,21 @@ private:
   void start_sim_spin_thread();
   void stop_sim_spin_thread();
 
+  void start_supervisor();
+  void stop_supervisor();
+  void supervisor_loop();
+
   void sensor_read_loop(SensorInstance * sensor);
+
+  bool initialize_sensor(SensorInstance & sensor);
+  bool start_sensor(SensorInstance & sensor);
+  void stop_sensor(SensorInstance & sensor);
+
+  // Start the sensor, if it is time to do it, or stop it if it has been failing for too long.
+  void supervise_sensor(SensorInstance & sensor);
+
+  // Read the sensor and update its health. It writes NaN in the states if the read fails.
+  void read_sensor(SensorInstance & sensor, std::unordered_map<std::string, double> & states);
 
   void reset_states();
 
@@ -115,18 +146,12 @@ private:
     const std::string & name,
     const std::string & default_value);
 
-  static bool has_parameter(
-    const hardware_interface::ComponentInfo & component,
-    const std::string & name);
-
   static double component_double_parameter_or(
     const hardware_interface::ComponentInfo & component,
     const std::string & name,
     double default_value);
 
   std::string environment_{"real"};
-
-  rclcpp::Clock clock_{RCL_STEADY_TIME};
 
   bool is_configured_{false};
   bool is_active_{false};
@@ -139,6 +164,12 @@ private:
 
   std::atomic_bool sim_spin_running_{false};
   std::thread sim_spin_thread_;
+
+  std::unique_ptr<DeviceDiagnostics> diagnostics_;
+  std::thread supervisor_thread_;
+  std::mutex supervisor_mutex_;
+  std::condition_variable supervisor_wakeup_;
+  bool supervisor_running_{false};
 };
 
 }  // namespace sura_hardware_interface

@@ -284,7 +284,9 @@ bool AltimeterBlueboatInterface::read(std::unordered_map<std::string, double> & 
     return false;
   }
 
-  request_distance();
+  if (!request_distance()) {
+    return false;
+  }
 #else
   last_altitude_ = 0.0;
   last_confidence_ = 0.0;

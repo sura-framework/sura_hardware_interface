@@ -1,5 +1,6 @@
 #include "sura_hardware_interface/sensors/imu_interface.hpp"
 
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <mutex>
@@ -17,6 +18,15 @@
 
 namespace sura_hardware_interface
 {
+
+#ifdef TARGET_RASPBERRY
+namespace
+{
+
+constexpr std::chrono::seconds kFrozenTimeout{1};
+
+}  // namespace
+#endif
 
 bool ImuInterface::initialize(
   const hardware_interface::ComponentInfo & sensor_info,
@@ -188,12 +198,24 @@ bool ImuInterface::read(std::unordered_map<std::string, double> & states)
     linear_acceleration_x = static_cast<double>(-accel.x);
     linear_acceleration_y = static_cast<double>(-accel.y);
     linear_acceleration_z = static_cast<double>(accel.z);
+
+    // Noise changes the values of a working IMU all the time. If they do not change, it has
+    // stopped answering.
+    const std::array<float, 6> sample{accel.x, accel.y, accel.z, gyro.x, gyro.y, gyro.z};
+    const auto now = std::chrono::steady_clock::now();
+    if (sample != last_real_sample_) {
+      last_real_sample_ = sample;
+      last_change_time_ = now;
+    } else if (now - last_change_time_ > kFrozenTimeout) {
+      return false;
+    }
 #endif
   } else {
-    if (last_sample_time_sec_ != 0 || last_sample_time_nanosec_ != 0) {
-      sample_time_sec = last_sample_time_sec_;
-      sample_time_nanosec = last_sample_time_nanosec_;
+    if (last_sample_time_sec_ == 0 && last_sample_time_nanosec_ == 0) {
+      return false;  // the simulator has not published it yet
     }
+    sample_time_sec = last_sample_time_sec_;
+    sample_time_nanosec = last_sample_time_nanosec_;
 
     orientation_x = last_orientation_x_;
     orientation_y = last_orientation_y_;

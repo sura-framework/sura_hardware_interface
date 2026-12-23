@@ -68,6 +68,7 @@ bool MultibeamInterface::initialize(
   }
 
   try {
+    debug_ = get_bool_param_or(sensor_info, "debug", debug_);
     ip_address_ = get_param_or(sensor_info, "ip_address", ip_address_);
     port_ = get_int_param_or(sensor_info, "port", port_);
     ping_parameters_.start_mm = get_int_param_or(sensor_info, "start_mm", ping_parameters_.start_mm);
@@ -255,6 +256,11 @@ void MultibeamInterface::handle_frame(const multibeam::Frame & frame)
     return;
   }
 
+  // Attitude and water are only published in debug mode.
+  if (!debug_) {
+    return;
+  }
+
   if (frame.message_id == multibeam::kMsgAttitudeReport) {
     multibeam::AttitudeReport data;
     if (multibeam::decode_attitude_report(frame.payload, data)) {
@@ -392,30 +398,57 @@ void MultibeamInterface::handle_water_stats(const multibeam::WaterStats & data)
 
 void MultibeamInterface::publish_states(std::unordered_map<std::string, double> & states)
 {
-  set_state(states, "ping_sequence", static_cast<double>(ping_sequence_));
-  set_state(states, "reception_time.sec", static_cast<double>(reception_time_sec_));
-  set_state(states, "reception_time.nanosec", static_cast<double>(reception_time_nanosec_));
+  // The detections are only written when there is a new ping. After a failure the states are
+  // NaN, so they are written again.
+  const auto last_sequence = states.find("ping_sequence");
+  const bool new_ping =
+    last_sequence == states.end() || last_sequence->second != static_cast<double>(ping_sequence_);
+
+  if (new_ping) {
+    set_state(states, "ping_sequence", static_cast<double>(ping_sequence_));
+    set_state(states, "reception_time.sec", static_cast<double>(reception_time_sec_));
+    set_state(states, "reception_time.nanosec", static_cast<double>(reception_time_nanosec_));
+    set_state(states, "sound_speed_m_s", sound_speed_m_s_);
+    set_state(states, "reported_detection_count", static_cast<double>(reported_detection_count_));
+    set_state(states, "stored_detection_count", static_cast<double>(stored_detection_count_));
+    set_state(states, "truncated", truncated_ ? 1.0 : 0.0);
+
+    for (std::size_t i = 0; i < kMaxDetections; ++i) {
+      const auto prefix = "detection_" + std::to_string(i) + ".";
+      set_state(states, prefix + "angle_rad", detections_[i].angle_rad);
+      set_state(states, prefix + "time_of_flight_s", detections_[i].time_of_flight_s);
+      if (debug_) {
+        set_state(states, prefix + "power", detections_[i].power);
+        set_state(states, prefix + "point_type", detections_[i].point_type);
+        set_state(states, prefix + "reserved", detections_[i].reserved);
+      }
+    }
+  }
+
+  const auto now = std::chrono::steady_clock::now();
+  set_state(states, "transport_state", static_cast<double>(static_cast<int>(tcp_.state())));
+  set_state(states, "connected", tcp_.connected() ? 1.0 : 0.0);
+  set_state(states, "checksum_errors", static_cast<double>(parser_.counters().checksum_errors));
+  set_state(states, "malformed_packets", static_cast<double>(parser_.counters().malformed_packets + malformed_payloads_));
+  set_state(states, "seconds_since_last_ping", std::chrono::duration<double>(now - last_ping_time_).count());
+
+  if (debug_) {
+    publish_debug_states(states, now);
+  }
+}
+
+void MultibeamInterface::publish_debug_states(
+  std::unordered_map<std::string, double> & states,
+  const std::chrono::steady_clock::time_point & now)
+{
   set_state(states, "ping_number", static_cast<double>(ping_number_));
   set_state(states, "power_up_time_ms", static_cast<double>(power_up_time_ms_));
   set_state(states, "device_utc_time_ms_hi", static_cast<double>(hi32(device_utc_time_ms_)));
   set_state(states, "device_utc_time_ms_lo", static_cast<double>(lo32(device_utc_time_ms_)));
   set_state(states, "listening_time_s", listening_time_s_);
-  set_state(states, "sound_speed_m_s", sound_speed_m_s_);
   set_state(states, "acoustic_frequency_hz", static_cast<double>(acoustic_frequency_hz_));
   set_state(states, "pulse_duration_s", pulse_duration_s_);
   set_state(states, "flags", static_cast<double>(flags_));
-  set_state(states, "reported_detection_count", static_cast<double>(reported_detection_count_));
-  set_state(states, "stored_detection_count", static_cast<double>(stored_detection_count_));
-  set_state(states, "truncated", truncated_ ? 1.0 : 0.0);
-
-  for (std::size_t i = 0; i < kMaxDetections; ++i) {
-    const auto prefix = "detection_" + std::to_string(i) + ".";
-    set_state(states, prefix + "angle_rad", detections_[i].angle_rad);
-    set_state(states, prefix + "time_of_flight_s", detections_[i].time_of_flight_s);
-    set_state(states, prefix + "power", detections_[i].power);
-    set_state(states, prefix + "point_type", detections_[i].point_type);
-    set_state(states, prefix + "reserved", detections_[i].reserved);
-  }
 
   set_state(states, "attitude_sequence", static_cast<double>(attitude_sequence_));
   set_state(states, "up_vector.x", up_vector_x_);
@@ -430,20 +463,14 @@ void MultibeamInterface::publish_states(std::unordered_map<std::string, double> 
   set_state(states, "temperature_c", temperature_c_);
   set_state(states, "pressure_bar", pressure_bar_);
 
-  const auto now = std::chrono::steady_clock::now();
-  set_state(states, "transport_state", static_cast<double>(static_cast<int>(tcp_.state())));
-  set_state(states, "connected", tcp_.connected() ? 1.0 : 0.0);
   set_state(states, "valid_pings", static_cast<double>(valid_pings_));
   set_state(states, "reconnect_count", static_cast<double>(tcp_.stats().reconnects));
-  set_state(states, "checksum_errors", static_cast<double>(parser_.counters().checksum_errors));
-  set_state(states, "malformed_packets", static_cast<double>(parser_.counters().malformed_packets + malformed_payloads_));
   set_state(states, "unknown_ids", static_cast<double>(parser_.counters().unknown_ids));
   set_state(states, "truncated_pings", static_cast<double>(truncated_pings_));
   set_state(states, "rx_bytes", static_cast<double>(tcp_.stats().rx_bytes));
   set_state(states, "tx_bytes", static_cast<double>(tcp_.stats().tx_bytes));
   set_state(states, "last_errno", static_cast<double>(tcp_.stats().last_errno));
   set_state(states, "seconds_since_last_rx", std::chrono::duration<double>(now - last_rx_time_).count());
-  set_state(states, "seconds_since_last_ping", std::chrono::duration<double>(now - last_ping_time_).count());
 }
 
 void MultibeamInterface::set_state(

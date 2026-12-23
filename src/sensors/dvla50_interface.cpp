@@ -246,7 +246,6 @@ bool DvlA50Interface::read(std::unordered_map<std::string, double> & states)
     std::chrono::duration<double>(now - last_rx_time_).count();
 
   if (age_s > timeout_s_) {
-    resetTimedOutStates(states);
     return false;
   }
 
@@ -462,19 +461,6 @@ bool DvlA50Interface::parseVelocityReport(const std::string & json)
   last_beams_ = beams;
 
   return true;
-}
-
-void DvlA50Interface::resetTimedOutStates(std::unordered_map<std::string, double> & states)
-{
-  set_state_if_exists(states, "linear_velocity.x", 0.0);
-  set_state_if_exists(states, "linear_velocity.y", 0.0);
-  set_state_if_exists(states, "linear_velocity.z", 0.0);
-  set_state_if_exists(states, "fom", 0.0);
-  set_state_if_exists(states, "altitude", 0.0);
-  set_state_if_exists(states, "velocity_valid", 0.0);
-  set_state_if_exists(states, "status", 0.0);
-  set_state_if_exists(states, "time", 0.0);
-  set_state_if_exists(states, "format_code", 0.0);
 }
 
 void DvlA50Interface::setStates(std::unordered_map<std::string, double> & states)

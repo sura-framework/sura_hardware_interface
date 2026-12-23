@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -57,7 +58,7 @@ private:
   std::string stonefish_topic_;
 
   double last_pressure_pa_{101325.0};
-  bool has_last_pressure_{false};
+  std::chrono::steady_clock::time_point last_rx_time_{};
 
 #ifdef TARGET_RASPBERRY
   std::unique_ptr<MS5837Local> pressure_sensor_;

@@ -1,5 +1,6 @@
 #include "sura_hardware_interface/sensors/pressure_interface.hpp"
 
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <mutex>
@@ -16,7 +17,6 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#include <chrono>
 #include <cstdint>
 #include <thread>
 
@@ -29,6 +29,9 @@ namespace sura_hardware_interface
 
 namespace
 {
+
+// In simulation, the sensor is down if the simulator does not publish it for this time.
+constexpr std::chrono::seconds kSimTimeout{2};
 
 #ifdef TARGET_RASPBERRY
 
@@ -318,7 +321,7 @@ bool PressureInterface::initialize(
       {
         std::lock_guard<std::mutex> lock(sim_mutex_);
         last_pressure_pa_ = msg->fluid_pressure;
-        has_last_pressure_ = true;
+        last_rx_time_ = std::chrono::steady_clock::now();
       });
   }
 
@@ -360,7 +363,7 @@ bool PressureInterface::cleanup()
   sim_node_.reset();
 
   last_pressure_pa_ = pressure_offset_pa_;
-  has_last_pressure_ = false;
+  last_rx_time_ = std::chrono::steady_clock::time_point{};
 
   return true;
 }
@@ -379,10 +382,6 @@ bool PressureInterface::read(std::unordered_map<std::string, double> & states)
 #ifdef TARGET_RASPBERRY
     if (pressure_sensor_ && pressure_sensor_->read()) {
       pressure_pa = pressure_sensor_->pressure_pa();
-      last_pressure_pa_ = pressure_pa;
-      has_last_pressure_ = true;
-    } else if (has_last_pressure_) {
-      pressure_pa = last_pressure_pa_;
     } else {
       return false;
     }
@@ -390,11 +389,10 @@ bool PressureInterface::read(std::unordered_map<std::string, double> & states)
     pressure_pa = pressure_offset_pa_;
 #endif
   } else {
-    if (has_last_pressure_) {
-      pressure_pa = last_pressure_pa_;
-    } else {
-      pressure_pa = pressure_offset_pa_;
+    if (std::chrono::steady_clock::now() - last_rx_time_ > kSimTimeout) {
+      return false;
     }
+    pressure_pa = last_pressure_pa_;
   }
 
   set_state_if_exists(states, "fluid_pressure", pressure_pa);
