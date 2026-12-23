@@ -1,5 +1,7 @@
 #include "sura_hardware_interface/thrusters/thruster_mapper.hpp"
 
+#include <iterator>
+#include <cmath>
 #include <algorithm>
 #include <fstream>
 #include <sstream>
@@ -65,12 +67,12 @@ bool ThrusterMapper::loadCsv(const std::string & file_path)
 
 double ThrusterMapper::forceToPwm(double force_n) const
 {
-  return interpolatePwm(force_n);
+  return interpolate(force_n, &ThrusterSample::pwm_us);
 }
 
 double ThrusterMapper::forceToStonefish(double force_n) const
 {
-  return interpolateStonefish(force_n);
+  return interpolate(force_n, &ThrusterSample::stonefish);
 }
 
 bool ThrusterMapper::isLoaded() const
@@ -83,58 +85,33 @@ std::size_t ThrusterMapper::size() const
   return samples_.size();
 }
 
-double ThrusterMapper::interpolatePwm(double force_n) const
+double ThrusterMapper::interpolate(double force_n, double ThrusterSample::* output) const
 {
   if (samples_.empty()) {
     throw std::runtime_error("ThrusterMapper: CSV not loaded");
   }
 
-  if (force_n <= samples_.front().force_n) {
-    return samples_.front().pwm_us;
-  }
-
-  if (force_n >= samples_.back().force_n) {
-    return samples_.back().pwm_us;
-  }
-
-  for (std::size_t i = 0; i < samples_.size() - 1; ++i) {
-    const auto & p1 = samples_[i];
-    const auto & p2 = samples_[i + 1];
-
-    if (force_n >= p1.force_n && force_n <= p2.force_n) {
-      const double ratio = (force_n - p1.force_n) / (p2.force_n - p1.force_n);
-      return p1.pwm_us + ratio * (p2.pwm_us - p1.pwm_us);
-    }
-  }
-
-  return samples_.back().pwm_us;
-}
-
-double ThrusterMapper::interpolateStonefish(double force_n) const
-{
-  if (samples_.empty()) {
-    throw std::runtime_error("ThrusterMapper: CSV not loaded");
+  // Without this, a NaN fails every comparison below and ends up as the maximum output.
+  if (std::isnan(force_n)) {
+    force_n = 0.0;
   }
 
   if (force_n <= samples_.front().force_n) {
-    return samples_.front().stonefish;
+    return samples_.front().*output;
   }
 
   if (force_n >= samples_.back().force_n) {
-    return samples_.back().stonefish;
+    return samples_.back().*output;
   }
 
-  for (std::size_t i = 0; i < samples_.size() - 1; ++i) {
-    const auto & p1 = samples_[i];
-    const auto & p2 = samples_[i + 1];
+  // First sample that is not below the force. The front has already been discarded.
+  const auto upper = std::lower_bound(
+    samples_.begin(), samples_.end(), force_n,
+    [](const ThrusterSample & sample, const double force) {return sample.force_n < force;});
+  const auto lower = std::prev(upper);
 
-    if (force_n >= p1.force_n && force_n <= p2.force_n) {
-      const double ratio = (force_n - p1.force_n) / (p2.force_n - p1.force_n);
-      return p1.stonefish + ratio * (p2.stonefish - p1.stonefish);
-    }
-  }
-
-  return samples_.back().stonefish;
+  const double ratio = (force_n - lower->force_n) / (upper->force_n - lower->force_n);
+  return (*lower).*output + ratio * ((*upper).*output - (*lower).*output);
 }
 
 }

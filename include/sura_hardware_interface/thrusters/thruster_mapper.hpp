@@ -25,8 +25,7 @@ public:
   std::size_t size() const;
 
 private:
-  double interpolatePwm(double force_n) const;
-  double interpolateStonefish(double force_n) const;
+  double interpolate(double force_n, double ThrusterSample::* output) const;
 
   std::vector<ThrusterSample> samples_;
 };

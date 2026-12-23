@@ -4,11 +4,13 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
 #include "pluginlib/class_list_macros.hpp"
 #include "sura_hardware_interface/navigator_access.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 #ifdef TARGET_RASPBERRY
 #include "bindings.h"
@@ -29,39 +31,13 @@ constexpr double kPsmCurrentPerVolt = 37.8788;
 constexpr double kPsmCurrentOffset = 0.330;
 #endif
 
+constexpr double kSimNominalVoltage = 16.0;
+
 bool has_state(
   const std::unordered_map<std::string, double> & states,
   const std::string & name)
 {
   return states.find(name) != states.end();
-}
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const std::string & default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return it->second;
-}
-
-double get_double_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const double default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return std::stod(it->second);
 }
 
 }  // namespace
@@ -107,9 +83,15 @@ bool BatteryInterface::initialize(
     }
 
     if (stonefish_topic_.empty()) {
-      std::cerr << "[Battery] Missing parameter 'stonefish_topic' in sim mode"
-                << std::endl;
-      return false;
+      // Stonefish does not simulate a battery. Without a topic, report a charged one.
+      last_voltage_ = kSimNominalVoltage;
+      last_current_ = 0.0;
+      last_percentage_ = 1.0;
+      last_present_ = 1.0;
+
+      initialized_ = true;
+      active_ = false;
+      return true;
     }
 
     battery_sub_ =
@@ -118,6 +100,7 @@ bool BatteryInterface::initialize(
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::BatteryState::SharedPtr msg)
       {
+        std::lock_guard<std::mutex> lock(sim_mutex_);
         last_voltage_ = msg->voltage;
         last_current_ = msg->current;
         last_percentage_ = msg->percentage;
@@ -167,6 +150,8 @@ bool BatteryInterface::read(std::unordered_map<std::string, double> & states)
   if (!initialized_ || !active_) {
     return false;
   }
+
+  std::lock_guard<std::mutex> lock(sim_mutex_);
 
   double voltage = std::numeric_limits<double>::quiet_NaN();
   double current = std::numeric_limits<double>::quiet_NaN();

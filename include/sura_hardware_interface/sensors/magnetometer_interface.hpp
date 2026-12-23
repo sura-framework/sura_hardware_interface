@@ -39,6 +39,7 @@ private:
 
   double read_rate_hz_{200.0};
 
+  rclcpp::Clock clock_{RCL_SYSTEM_TIME};
   rclcpp::Node::SharedPtr sim_node_;
   rclcpp::Subscription<sensor_msgs::msg::MagneticField>::SharedPtr magnetometer_sub_;
 

@@ -2,10 +2,12 @@
 
 #include <exception>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 #ifdef TARGET_RASPBERRY
 
@@ -27,60 +29,6 @@ namespace sura_hardware_interface
 
 namespace
 {
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const std::string & default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return it->second;
-}
-
-double get_double_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const double default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return std::stod(it->second);
-}
-
-int get_int_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const int default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return std::stoi(it->second);
-}
-
-void set_state_if_exists(
-  std::unordered_map<std::string, double> & states,
-  const std::string & name,
-  const double value)
-{
-  const auto it = states.find(name);
-
-  if (it != states.end()) {
-    it->second = value;
-  }
-}
 
 #ifdef TARGET_RASPBERRY
 
@@ -368,6 +316,7 @@ bool PressureInterface::initialize(
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::FluidPressure::SharedPtr msg)
       {
+        std::lock_guard<std::mutex> lock(sim_mutex_);
         last_pressure_pa_ = msg->fluid_pressure;
         has_last_pressure_ = true;
       });
@@ -421,6 +370,8 @@ bool PressureInterface::read(std::unordered_map<std::string, double> & states)
   if (!initialized_ || !active_) {
     return false;
   }
+
+  std::lock_guard<std::mutex> lock(sim_mutex_);
 
   double pressure_pa = pressure_offset_pa_;
 

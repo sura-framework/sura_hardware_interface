@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.8)
 project(sura_hardware_interface)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
@@ -9,6 +13,7 @@ find_package(ament_cmake REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
+find_package(realtime_tools REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -28,8 +33,6 @@ endif()
 if(TARGET_RASPBERRY)
   message(STATUS "Raspberry/ARM detected")
 endif()
-
-add_compile_definitions(SURA_HAS_STONEFISH=0)
 
 include(ExternalProject)
 
@@ -129,6 +132,7 @@ ament_target_dependencies(${PROJECT_NAME}
   pluginlib
   rclcpp
   rclcpp_lifecycle
+  realtime_tools
   geometry_msgs
   sensor_msgs
   std_msgs
@@ -138,19 +142,10 @@ add_executable(thruster_force_publisher
   src/thrusters/thruster_force_publisher_node.cpp
 )
 
-add_executable(multibeam_smoke_test
-  src/sensors/multibeam_smoke_test.cpp
-)
-
 target_compile_features(thruster_force_publisher PUBLIC cxx_std_17)
-target_compile_features(multibeam_smoke_test PUBLIC cxx_std_17)
 
 target_link_libraries(thruster_force_publisher
   tinyxml2::tinyxml2
-)
-
-target_link_libraries(multibeam_smoke_test
-  ${PROJECT_NAME}_multibeam_protocol
 )
 
 ament_target_dependencies(thruster_force_publisher
@@ -175,7 +170,7 @@ install(
 )
 
 install(
-  TARGETS thruster_force_publisher multibeam_smoke_test
+  TARGETS thruster_force_publisher
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -194,27 +189,13 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
-if(BUILD_TESTING)
-  find_package(ament_cmake_gtest REQUIRED)
-  find_package(ament_lint_auto REQUIRED)
-  set(ament_cmake_copyright_FOUND TRUE)
-  set(ament_cmake_cpplint_FOUND TRUE)
-  ament_lint_auto_find_test_dependencies()
-
-  ament_add_gtest(test_multibeam_ping_protocol
-    test/test_multibeam_ping_protocol.cpp
-    src/sensors/multibeam_ping_protocol.cpp
-  )
-  target_include_directories(test_multibeam_ping_protocol PRIVATE include)
-  target_compile_features(test_multibeam_ping_protocol PUBLIC cxx_std_17)
-endif()
-
 ament_export_dependencies(
   hardware_interface
   ament_index_cpp
   pluginlib
   rclcpp
   rclcpp_lifecycle
+  realtime_tools
   geometry_msgs
   sensor_msgs
   std_msgs

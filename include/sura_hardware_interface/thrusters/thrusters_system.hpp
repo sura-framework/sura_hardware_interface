@@ -1,6 +1,7 @@
 #pragma once
 
-#include <limits>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/macros.hpp"
 #include "rclcpp_lifecycle/state.hpp"
+#include "realtime_tools/realtime_publisher.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 
 #include "sura_hardware_interface/thrusters/thruster_mapper.hpp"
@@ -64,14 +66,19 @@ private:
   std::string lookup_csv_path_;
   std::string stonefish_topic_;
 
+  rclcpp::Clock clock_{RCL_STEADY_TIME};
+
   bool is_active_{false};
 
   std::vector<double> force_commands_;
   std::vector<double> force_states_;
-  std::vector<double> last_force_commands_;
-  std::vector<double> last_outputs_;
   std::vector<double> filtered_force_commands_;
   std::vector<double> last_pwm_commands_us_;
+
+  // Reused in every cycle, so that write() does not allocate memory.
+  std::vector<double> stonefish_outputs_;
+  std::vector<uint16_t> pwm_counts_;
+
   double thruster_lpf_alpha_{1.0};
   double thruster_pwm_ramp_rate_us_per_s_{0.0};
   double thruster_pwm_min_us_{1100.0};
@@ -85,6 +92,8 @@ private:
 
   rclcpp::Node::SharedPtr internal_node_;
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr thruster_stonefish_pub_;
+  std::unique_ptr<realtime_tools::RealtimePublisher<std_msgs::msg::Float64MultiArray>>
+  realtime_stonefish_pub_;
 
   bool navigator_initialized_{false};
   bool pwm_enabled_{false};

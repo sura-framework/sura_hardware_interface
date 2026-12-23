@@ -130,6 +130,10 @@ hardware_interface::CallbackReturn SensorsSystem::on_init(
       sensor->read_states[state_interface.name] = 0.0;
     }
 
+    for (auto & state : sensor->control_states) {
+      sensor->state_links.push_back({&state.second, &sensor->read_states.at(state.first)});
+    }
+
     sensors_.push_back(std::move(sensor));
   }
 
@@ -384,7 +388,9 @@ void SensorsSystem::sensor_read_loop(SensorInstance * sensor)
 
     {
       std::lock_guard<std::mutex> lock(sensor->states_mutex);
-      sensor->read_states = local_states;
+      for (const auto & state : local_states) {
+        sensor->read_states.at(state.first) = state.second;
+      }
     }
 
     next_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -409,14 +415,12 @@ void SensorsSystem::start_sim_spin_thread()
   sim_spin_thread_ = std::thread(
     [this]()
     {
-      const auto period = std::chrono::milliseconds(2);
-      auto next_time = std::chrono::steady_clock::now();
+      // Wait for the data instead of polling: each message is handled as soon as it arrives.
+      rclcpp::executors::SingleThreadedExecutor executor;
+      executor.add_node(sim_node_);
 
       while (sim_spin_running_.load()) {
-        rclcpp::spin_some(sim_node_);
-
-        next_time += period;
-        std::this_thread::sleep_until(next_time);
+        executor.spin_once(std::chrono::milliseconds(100));
       }
     });
 
@@ -442,50 +446,22 @@ hardware_interface::return_type SensorsSystem::read(
 
   for (auto & sensor : sensors_) {
     if (sensor->use_thread) {
-      std::lock_guard<std::mutex> lock(sensor->states_mutex);
-
-      for (const auto & state : sensor->read_states) {
-        sensor->control_states[state.first] = state.second;
+      // If the thread is writing right now, keep the previous values and do not wait for it.
+      const std::unique_lock<std::mutex> lock(sensor->states_mutex, std::try_to_lock);
+      if (lock.owns_lock()) {
+        sensor->update_control_states();
       }
-
-      if (!sensor->last_read_ok.load()) {
-        RCLCPP_WARN_THROTTLE(
-          kLogger,
-          *rclcpp::Clock::make_shared(),
-          2000,
-          "Last read failed for sensor '%s'",
-          sensor->info.name.c_str());
-      }
-
-      continue;
+    } else {
+      sensor->last_read_ok.store(sensor->interface->read(sensor->read_states));
+      sensor->update_control_states();
     }
 
-    std::unordered_map<std::string, double> local_states;
-
-    {
-      std::lock_guard<std::mutex> lock(sensor->states_mutex);
-      local_states = sensor->read_states;
-    }
-
-    const bool ok = sensor->interface->read(local_states);
-    sensor->last_read_ok.store(ok);
-
-    {
-      std::lock_guard<std::mutex> lock(sensor->states_mutex);
-
-      sensor->read_states = local_states;
-
-      for (const auto & state : sensor->read_states) {
-        sensor->control_states[state.first] = state.second;
-      }
-    }
-
-    if (!ok) {
+    if (!sensor->last_read_ok.load()) {
       RCLCPP_WARN_THROTTLE(
         kLogger,
-        *rclcpp::Clock::make_shared(),
+        clock_,
         2000,
-        "Failed to read sensor '%s'",
+        "Last read failed for sensor '%s'",
         sensor->info.name.c_str());
     }
   }

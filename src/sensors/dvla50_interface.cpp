@@ -1,11 +1,14 @@
 #include "sura_hardware_interface/sensors/dvla50_interface.hpp"
 
 #include <array>
+#include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <exception>
-#include <regex>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <unordered_map>
 
 #include <arpa/inet.h>
@@ -15,6 +18,7 @@
 #include <unistd.h>
 
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 namespace sura_hardware_interface
 {
@@ -22,85 +26,77 @@ namespace sura_hardware_interface
 namespace
 {
 
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const std::string & default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-  return it == sensor_info.parameters.end() ? default_value : it->second;
-}
+constexpr std::string_view kJsonBlanks = " \t\r\n";
 
-int get_int_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const int default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-  return it == sensor_info.parameters.end() ? default_value : std::stoi(it->second);
-}
+// The reports are one-line JSON objects with a known set of keys. Looking for each key directly
+// is much cheaper than building regular expressions for every report.
 
-double get_double_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const double default_value)
+/// Move `pos` to the value of the next `"key":` and return true, or return false.
+bool next_value(const std::string_view text, const std::string_view key, std::size_t & pos)
 {
-  const auto it = sensor_info.parameters.find(name);
-  return it == sensor_info.parameters.end() ? default_value : std::stod(it->second);
-}
+  while ((pos = text.find(key, pos)) != std::string_view::npos) {
+    const std::size_t begin = pos;
+    pos += key.size();
 
-void set_state_if_exists(
-  std::unordered_map<std::string, double> & states,
-  const std::string & name,
-  const double value)
-{
-  const auto it = states.find(name);
-  if (it != states.end()) {
-    it->second = value;
-  }
-}
+    if (begin == 0 || text[begin - 1] != '"' || pos >= text.size() || text[pos] != '"') {
+      continue;
+    }
 
-bool regex_double(const std::string & text, const std::string & key, double & value)
-{
-  const std::regex pattern(
-    "\"" + key + "\"\\s*:\\s*(-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)");
-  std::smatch match;
-  if (!std::regex_search(text, match, pattern)) {
-    return false;
+    std::size_t value = text.find_first_not_of(kJsonBlanks, pos + 1);
+    if (value == std::string_view::npos || text[value] != ':') {
+      continue;
+    }
+
+    value = text.find_first_not_of(kJsonBlanks, value + 1);
+    if (value == std::string_view::npos) {
+      return false;
+    }
+
+    pos = value;
+    return true;
   }
 
-  value = std::stod(match[1].str());
-  return true;
+  return false;
 }
 
-bool regex_bool(const std::string & text, const std::string & key, bool & value)
+bool json_double(const std::string_view text, const std::string_view key, double & value)
 {
-  const std::regex pattern("\"" + key + "\"\\s*:\\s*(true|false)");
-  std::smatch match;
-  if (!std::regex_search(text, match, pattern)) {
-    return false;
+  for (std::size_t pos = 0; next_value(text, key, pos); ) {
+    // from_chars also accepts "inf" and "nan", which are not JSON numbers.
+    const std::size_t digit = text[pos] == '-' ? pos + 1 : pos;
+    if (digit < text.size() && (std::isdigit(static_cast<unsigned char>(text[digit])) ||
+      text[digit] == '.'))
+    {
+      const auto result = std::from_chars(text.data() + pos, text.data() + text.size(), value);
+      if (result.ec == std::errc()) {
+        return true;
+      }
+    }
   }
 
-  value = match[1].str() == "true";
-  return true;
+  return false;
 }
 
-bool regex_string(const std::string & text, const std::string & key, std::string & value)
+bool json_bool(const std::string_view text, const std::string_view key, bool & value)
 {
-  const std::regex pattern("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"");
-  std::smatch match;
-  if (!std::regex_search(text, match, pattern)) {
-    return false;
+  for (std::size_t pos = 0; next_value(text, key, pos); ) {
+    if (text.compare(pos, 4, "true") == 0) {
+      value = true;
+      return true;
+    }
+    if (text.compare(pos, 5, "false") == 0) {
+      value = false;
+      return true;
+    }
   }
 
-  value = match[1].str();
-  return true;
+  return false;
 }
 
-bool is_velocity_report(const std::string & json)
+bool is_velocity_report(const std::string_view json)
 {
-  std::string type;
-  return regex_string(json, "type", type) && type == "velocity";
+  std::size_t pos = 0;
+  return next_value(json, "type", pos) && json.compare(pos, 10, "\"velocity\"") == 0;
 }
 
 }  // namespace
@@ -390,12 +386,7 @@ bool DvlA50Interface::receiveAndParseAvailable()
 
 bool DvlA50Interface::parseVelocityReport(const std::string & json)
 {
-  std::string type;
-  if (!regex_string(json, "type", type)) {
-    return false;
-  }
-
-  if (type != "velocity") {
+  if (!is_velocity_report(json)) {
     return false;
   }
 
@@ -408,52 +399,52 @@ bool DvlA50Interface::parseVelocityReport(const std::string & json)
   double status = 0.0;
   bool velocity_valid = false;
 
-  if (!regex_double(json, "vx", vx)) {
+  if (!json_double(json, "vx", vx)) {
     return false;
   }
-  if (!regex_double(json, "vy", vy)) {
+  if (!json_double(json, "vy", vy)) {
     return false;
   }
-  if (!regex_double(json, "vz", vz)) {
+  if (!json_double(json, "vz", vz)) {
     return false;
   }
-  if (!regex_double(json, "fom", fom)) {
+  if (!json_double(json, "fom", fom)) {
     return false;
   }
-  if (!regex_double(json, "altitude", altitude)) {
+  if (!json_double(json, "altitude", altitude)) {
     return false;
   }
-  if (!regex_bool(json, "velocity_valid", velocity_valid)) {
+  if (!json_bool(json, "velocity_valid", velocity_valid)) {
     return false;
   }
 
-  (void)regex_double(json, "time", report_time);
-  (void)regex_double(json, "status", status);
-
-  std::string format = "json";
-  (void)regex_string(json, "format", format);
+  (void)json_double(json, "time", report_time);
+  (void)json_double(json, "status", status);
 
   std::array<BeamData, 4> beams{};
-  const std::regex transducers_pattern("\"transducers\"\\s*:\\s*\\[(.*)\\]");
-  std::smatch transducers_match;
-  if (std::regex_search(json, transducers_match, transducers_pattern)) {
-    const std::string transducers = transducers_match[1].str();
-    const std::regex object_pattern("\\{([^\\}]*)\\}");
-    auto object_begin = std::sregex_iterator(
-      transducers.begin(), transducers.end(), object_pattern);
-    const auto object_end = std::sregex_iterator();
+  std::size_t pos = 0;
+  if (next_value(json, "transducers", pos) && json[pos] == '[') {
+    const std::string_view transducers = std::string_view(json).substr(pos);
 
-    size_t index = 0;
-    for (auto it = object_begin; it != object_end && index < beams.size(); ++it, ++index) {
-      const std::string object = (*it)[1].str();
+    std::size_t object_begin = 0;
+    for (auto & beam : beams) {
+      object_begin = transducers.find('{', object_begin);
+      const std::size_t object_end = transducers.find('}', object_begin);
+      if (object_begin == std::string_view::npos || object_end == std::string_view::npos) {
+        break;
+      }
+
+      const auto object = transducers.substr(object_begin, object_end - object_begin);
       bool beam_valid = false;
-      (void)regex_double(object, "id", beams[index].id);
-      (void)regex_double(object, "velocity", beams[index].velocity);
-      (void)regex_double(object, "distance", beams[index].distance);
-      (void)regex_double(object, "rssi", beams[index].rssi);
-      (void)regex_double(object, "nsd", beams[index].nsd);
-      (void)regex_bool(object, "beam_valid", beam_valid);
-      beams[index].valid = beam_valid ? 1.0 : 0.0;
+      (void)json_double(object, "id", beam.id);
+      (void)json_double(object, "velocity", beam.velocity);
+      (void)json_double(object, "distance", beam.distance);
+      (void)json_double(object, "rssi", beam.rssi);
+      (void)json_double(object, "nsd", beam.nsd);
+      (void)json_bool(object, "beam_valid", beam_valid);
+      beam.valid = beam_valid ? 1.0 : 0.0;
+
+      object_begin = object_end;
     }
   }
 
@@ -467,7 +458,7 @@ bool DvlA50Interface::parseVelocityReport(const std::string & json)
   last_altitude_ = altitude;
   last_velocity_valid_ = velocity_valid ? 1.0 : 0.0;
   last_status_ = status;
-  last_format_code_ = format.empty() ? 0.0 : 0.0;
+  last_format_code_ = 0.0;
   last_beams_ = beams;
 
   return true;

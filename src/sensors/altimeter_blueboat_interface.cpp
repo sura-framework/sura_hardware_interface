@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 namespace sura_hardware_interface
 {
@@ -37,37 +38,6 @@ constexpr uint16_t kPing1dSetGainSetting = 1005;
 constexpr uint16_t kPing1dGeneralInfo = 1210;
 constexpr uint16_t kPing1dDistanceSimple = 1211;
 constexpr uint16_t kPing1dDistance = 1212;
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const hardware_interface::HardwareInfo & hardware_info,
-  const std::string & name,
-  const std::string & hardware_name,
-  const std::string & default_value)
-{
-  const auto sensor_it = sensor_info.parameters.find(name);
-  if (sensor_it != sensor_info.parameters.end()) {
-    return sensor_it->second;
-  }
-
-  const auto hardware_it = hardware_info.hardware_parameters.find(hardware_name);
-  if (hardware_it != hardware_info.hardware_parameters.end()) {
-    return hardware_it->second;
-  }
-
-  return default_value;
-}
-
-void set_state_if_exists(
-  std::unordered_map<std::string, double> & states,
-  const std::string & name,
-  const double value)
-{
-  const auto it = states.find(name);
-  if (it != states.end()) {
-    it->second = value;
-  }
-}
 
 bool baudrate_to_speed(const int baudrate, speed_t & speed)
 {

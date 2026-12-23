@@ -9,6 +9,7 @@
 #include <string>
 
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 namespace sura_hardware_interface
 {
@@ -16,33 +17,6 @@ namespace
 {
 
 const rclcpp::Logger kLogger = rclcpp::get_logger("MultibeamInterface");
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const std::string & default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-  return it == sensor_info.parameters.end() ? default_value : it->second;
-}
-
-int get_int_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const int default_value)
-{
-  const auto value = get_param_or(sensor_info, name, std::to_string(default_value));
-  return std::stoi(value);
-}
-
-double get_double_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const double default_value)
-{
-  const auto value = get_param_or(sensor_info, name, std::to_string(default_value));
-  return std::stod(value);
-}
 
 bool get_bool_param_or(
   const hardware_interface::ComponentInfo & sensor_info,

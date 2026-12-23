@@ -73,6 +73,22 @@ private:
     std::unordered_map<std::string, double> control_states;
     std::unordered_map<std::string, double> read_states;
 
+    // Pairs of values of the two maps above, so that the control loop does not look for names.
+    // The keys of the maps are fixed in on_init and must not change afterwards.
+    struct StateLink
+    {
+      double * control;
+      const double * read;
+    };
+    std::vector<StateLink> state_links;
+
+    void update_control_states()
+    {
+      for (const auto & link : state_links) {
+        *link.control = *link.read;
+      }
+    }
+
     std::mutex states_mutex;
 
     double read_rate_hz{0.0};
@@ -109,6 +125,8 @@ private:
     double default_value);
 
   std::string environment_{"real"};
+
+  rclcpp::Clock clock_{RCL_STEADY_TIME};
 
   bool is_configured_{false};
   bool is_active_{false};

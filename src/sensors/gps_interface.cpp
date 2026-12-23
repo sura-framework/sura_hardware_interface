@@ -13,12 +13,14 @@
 #include <exception>
 #include <limits>
 #include <sstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 
 namespace sura_hardware_interface
 {
@@ -27,40 +29,6 @@ namespace
 {
 
 const rclcpp::Logger kLogger = rclcpp::get_logger("GpsInterface");
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const hardware_interface::HardwareInfo & hardware_info,
-  const std::string & name,
-  const std::string & hardware_name,
-  const std::string & default_value)
-{
-  const auto sensor_it = sensor_info.parameters.find(name);
-
-  if (sensor_it != sensor_info.parameters.end()) {
-    return sensor_it->second;
-  }
-
-  const auto hardware_it = hardware_info.hardware_parameters.find(hardware_name);
-
-  if (hardware_it != hardware_info.hardware_parameters.end()) {
-    return hardware_it->second;
-  }
-
-  return default_value;
-}
-
-void set_state_if_exists(
-  std::unordered_map<std::string, double> & states,
-  const std::string & name,
-  const double value)
-{
-  const auto it = states.find(name);
-
-  if (it != states.end()) {
-    it->second = value;
-  }
-}
 
 bool baudrate_to_speed(const int baudrate, speed_t & speed)
 {
@@ -229,6 +197,7 @@ bool GpsInterface::initialize(
       rclcpp::SensorDataQoS(),
       [this](const sensor_msgs::msg::NavSatFix::SharedPtr msg)
       {
+        std::lock_guard<std::mutex> lock(sim_mutex_);
         last_latitude_ = msg->latitude;
         last_longitude_ = msg->longitude;
         last_altitude_ = msg->altitude;
@@ -293,6 +262,8 @@ bool GpsInterface::read(std::unordered_map<std::string, double> & states)
   if (!initialized_ || !active_) {
     return false;
   }
+
+  std::lock_guard<std::mutex> lock(sim_mutex_);
 
 #ifdef TARGET_RASPBERRY
   if (environment_ == "real") {

@@ -238,13 +238,11 @@ hardware_interface::CallbackReturn ThrustersSystem::on_init(
 
   force_commands_.assign(info_.joints.size(), 0.0);
   force_states_.assign(info_.joints.size(), 0.0);
-  last_force_commands_.assign(
-    info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
-  last_outputs_.assign(
-    info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
   reset_thruster_filter();
   last_pwm_commands_us_.assign(
     info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+  stonefish_outputs_.assign(info_.joints.size(), 0.0);
+  pwm_counts_.assign(info_.joints.size(), 0U);
   inverted_flags_.assign(info_.joints.size(), false);
   pwm_offsets_us_.assign(info_.joints.size(), 0.0);
   pwm_channel_indices_.clear();
@@ -413,8 +411,9 @@ hardware_interface::CallbackReturn ThrustersSystem::on_configure(
 
   is_active_ = false;
 
-  internal_node_.reset();
+  realtime_stonefish_pub_.reset();
   thruster_stonefish_pub_.reset();
+  internal_node_.reset();
 
   navigator_initialized_ = false;
   pwm_enabled_ = false;
@@ -425,6 +424,9 @@ hardware_interface::CallbackReturn ThrustersSystem::on_configure(
     thruster_stonefish_pub_ =
       internal_node_->create_publisher<std_msgs::msg::Float64MultiArray>(
         stonefish_topic_, 10);
+    realtime_stonefish_pub_ = std::make_unique<
+      realtime_tools::RealtimePublisher<std_msgs::msg::Float64MultiArray>>(
+      thruster_stonefish_pub_);
 
     RCLCPP_INFO(
       kLogger, "Stonefish publisher created successfully for topic %s",
@@ -482,14 +484,6 @@ hardware_interface::CallbackReturn ThrustersSystem::on_configure(
 
   std::fill(force_commands_.begin(), force_commands_.end(), 0.0);
   std::fill(force_states_.begin(), force_states_.end(), 0.0);
-  std::fill(
-    last_force_commands_.begin(),
-    last_force_commands_.end(),
-    std::numeric_limits<double>::quiet_NaN());
-  std::fill(
-    last_outputs_.begin(),
-    last_outputs_.end(),
-    std::numeric_limits<double>::quiet_NaN());
   reset_thruster_pwm_ramp();
 
   RCLCPP_INFO(kLogger, "ThrustersSystem configured successfully");
@@ -541,17 +535,10 @@ hardware_interface::CallbackReturn ThrustersSystem::on_cleanup(
   pwm_enabled_ = false;
   navigator_initialized_ = false;
 
-  internal_node_.reset();
+  realtime_stonefish_pub_.reset();
   thruster_stonefish_pub_.reset();
+  internal_node_.reset();
 
-  std::fill(
-    last_force_commands_.begin(),
-    last_force_commands_.end(),
-    std::numeric_limits<double>::quiet_NaN());
-  std::fill(
-    last_outputs_.begin(),
-    last_outputs_.end(),
-    std::numeric_limits<double>::quiet_NaN());
 
   RCLCPP_INFO(kLogger, "ThrustersSystem cleaned up");
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -588,8 +575,9 @@ hardware_interface::CallbackReturn ThrustersSystem::on_shutdown(
   pwm_enabled_ = false;
   navigator_initialized_ = false;
 
-  internal_node_.reset();
+  realtime_stonefish_pub_.reset();
   thruster_stonefish_pub_.reset();
+  internal_node_.reset();
 
   RCLCPP_INFO(kLogger, "ThrustersSystem shutdown completed");
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -604,14 +592,6 @@ hardware_interface::CallbackReturn ThrustersSystem::on_activate(
   std::fill(force_states_.begin(), force_states_.end(), 0.0);
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
-  std::fill(
-    last_force_commands_.begin(),
-    last_force_commands_.end(),
-    std::numeric_limits<double>::quiet_NaN());
-  std::fill(
-    last_outputs_.begin(),
-    last_outputs_.end(),
-    std::numeric_limits<double>::quiet_NaN());
 
   publish_zero_command();
 
@@ -683,8 +663,9 @@ hardware_interface::CallbackReturn ThrustersSystem::on_error(
   pwm_enabled_ = false;
   navigator_initialized_ = false;
 
-  internal_node_.reset();
+  realtime_stonefish_pub_.reset();
   thruster_stonefish_pub_.reset();
+  internal_node_.reset();
 
   RCLCPP_ERROR(kLogger, "ThrustersSystem entered error state");
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -728,17 +709,14 @@ hardware_interface::return_type ThrustersSystem::read(
 
 hardware_interface::return_type ThrustersSystem::write(
   const rclcpp::Time & /*time*/,
-  const rclcpp::Duration & period)
+  [[maybe_unused]] const rclcpp::Duration & period)
 {
-  (void)period;
-
   if (!is_active_) {
     std::fill(force_states_.begin(), force_states_.end(), 0.0);
     publish_zero_command();
     return hardware_interface::return_type::OK;
   }
 
-  std::vector<double> stonefish_outputs(info_.joints.size(), 0.0);
   if (filtered_force_commands_.size() != info_.joints.size()) {
     reset_thruster_filter();
   }
@@ -747,7 +725,6 @@ hardware_interface::return_type ThrustersSystem::write(
   }
 
 #ifdef TARGET_RASPBERRY
-  std::vector<uint16_t> pwm_counts(info_.joints.size(), 0U);
   double period_s = period.seconds();
   if (!std::isfinite(period_s) || period_s <= 0.0) {
     period_s = 1.0 / pwm_frequency_hz_;
@@ -755,12 +732,21 @@ hardware_interface::return_type ThrustersSystem::write(
 #endif
 
   for (std::size_t index = 0; index < info_.joints.size(); ++index) {
-    const double raw_force = force_commands_[index];
+    // A command that is not a number means that a controller has failed: stop the thruster.
+    // The filter would otherwise keep it forever.
+    double raw_force = force_commands_[index];
+    if (!std::isfinite(raw_force)) {
+      RCLCPP_WARN_THROTTLE(
+        kLogger, clock_, 1000, "Invalid force command for joint %s. Using 0 N",
+        info_.joints[index].name.c_str());
+      raw_force = 0.0;
+    }
+
     const double filtered_force =
       filtered_force_commands_[index] +
       thruster_lpf_alpha_ * (raw_force - filtered_force_commands_[index]);
     filtered_force_commands_[index] = filtered_force;
-    stonefish_outputs[index] = mapper_.forceToStonefish(filtered_force);
+    stonefish_outputs_[index] = mapper_.forceToStonefish(filtered_force);
 
 #ifdef TARGET_RASPBERRY
     double pulse_us = mapper_.forceToPwm(filtered_force);
@@ -790,7 +776,7 @@ hardware_interface::return_type ThrustersSystem::write(
       last_pwm_commands_us_[index] = pulse_us;
     }
 
-    pwm_counts[index] = pulse_us_to_counts(pulse_us, pwm_frequency_hz_);
+    pwm_counts_[index] = pulse_us_to_counts(pulse_us, pwm_frequency_hz_);
 #endif
   }
 
@@ -815,7 +801,7 @@ hardware_interface::return_type ThrustersSystem::write(
           for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
             set_pwm_channel_value(
               static_cast<uintptr_t>(pwm_channel_indices_[index]),
-              pwm_counts[index]);
+              pwm_counts_[index]);
           }
         });
     } catch (const std::exception & e) {
@@ -825,51 +811,16 @@ hardware_interface::return_type ThrustersSystem::write(
       RCLCPP_ERROR(kLogger, "Failed to write PWM to Navigator: unknown error");
       return hardware_interface::return_type::ERROR;
     }
-
-    bool changed = false;
-    for (std::size_t index = 0; index < info_.joints.size(); ++index) {
-      if (
-        std::isnan(last_force_commands_[index]) ||
-        std::fabs(filtered_force_commands_[index] - last_force_commands_[index]) > 1e-6 ||
-        std::fabs(static_cast<double>(pwm_counts[index]) - last_outputs_[index]) > 1e-6)
-      {
-        changed = true;
-        break;
-      }
-    }
-
-    if (changed) {
-      last_force_commands_ = filtered_force_commands_;
-      for (std::size_t index = 0; index < info_.joints.size(); ++index) {
-        last_outputs_[index] = static_cast<double>(pwm_counts[index]);
-      }
-    }
 #endif
   } else if (environment_ == "sim") {
-    if (!thruster_stonefish_pub_) {
+    if (!realtime_stonefish_pub_) {
       RCLCPP_ERROR(kLogger, "Stonefish publisher not initialized");
       return hardware_interface::return_type::ERROR;
     }
 
-    std_msgs::msg::Float64MultiArray msg;
-    msg.data = stonefish_outputs;
-    thruster_stonefish_pub_->publish(msg);
-
-    bool changed = false;
-    for (std::size_t index = 0; index < info_.joints.size(); ++index) {
-      if (
-        std::isnan(last_force_commands_[index]) ||
-        std::fabs(filtered_force_commands_[index] - last_force_commands_[index]) > 1e-6 ||
-        std::fabs(stonefish_outputs[index] - last_outputs_[index]) > 1e-6)
-      {
-        changed = true;
-        break;
-      }
-    }
-
-    if (changed) {
-      last_force_commands_ = filtered_force_commands_;
-      last_outputs_ = stonefish_outputs;
+    if (realtime_stonefish_pub_->trylock()) {
+      realtime_stonefish_pub_->msg_.data = stonefish_outputs_;
+      realtime_stonefish_pub_->unlockAndPublish();
     }
   } else {
     RCLCPP_ERROR(kLogger, "Unknown environment: %s", environment_.c_str());

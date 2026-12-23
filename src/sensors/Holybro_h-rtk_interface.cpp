@@ -20,70 +20,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "sura_hardware_interface/sensors/sensor_utils.hpp"
 #include "sensor_msgs/msg/nav_sat_fix.hpp"
-#include "sensor_msgs/msg/range.hpp"
 
 namespace sura_hardware_interface
 {
 
 namespace
 {
-
-std::string get_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const std::string & default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return it->second;
-}
-
-int get_int_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const int default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return std::stoi(it->second);
-}
-
-double get_double_param_or(
-  const hardware_interface::ComponentInfo & sensor_info,
-  const std::string & name,
-  const double default_value)
-{
-  const auto it = sensor_info.parameters.find(name);
-
-  if (it == sensor_info.parameters.end()) {
-    return default_value;
-  }
-
-  return std::stod(it->second);
-}
-
-void set_state_if_exists(
-  std::unordered_map<std::string, double> & states,
-  const std::string & name,
-  const double value)
-{
-  const auto it = states.find(name);
-
-  if (it != states.end()) {
-    it->second = value;
-  }
-}
 
 // Lectores little-endian byte a byte: no dependen del orden de bytes del PC
 // ni de la alineación del buffer.
@@ -172,11 +117,6 @@ bool HolybroInterface::initialize(
       "read_rate_hz",
       read_rate_hz_);
 
-    sim_holybro_gps_confidence_ = get_double_param_or(
-      sensor_info,
-      "sim_holybro_gps_confidence",
-      sim_holybro_gps_confidence_);
-
     holybro_gps_ip_ = get_param_or(
       sensor_info,
       "holybro_gps_ip",
@@ -202,20 +142,11 @@ bool HolybroInterface::initialize(
       "holybro_gps_timeout_s",
       timeout_s_);
 
-    stonefish_topic_ = get_param_or(
-      sensor_info,
-      "stonefish_topic",
-      stonefish_topic_);
-
-    stonefish_altitude_topic_ = get_param_or(
-      sensor_info,
-      "stonefish_altitude_topic",
-      stonefish_altitude_topic_);
-
+    // GpsInterface calls it stonefish_topic, so both names are valid.
     stonefish_gps_topic_ = get_param_or(
       sensor_info,
       "stonefish_gps_topic",
-      stonefish_gps_topic_);
+      get_param_or(sensor_info, "stonefish_topic", ""));
   } catch (const std::exception & e) {
     std::cerr << "[GPS] Error parsing parameters for sensor '"
               << sensor_name_ << "': " << e.what() << std::endl;
@@ -234,55 +165,11 @@ bool HolybroInterface::initialize(
       return false;
     }
 
-    if (stonefish_topic_.empty()) {
-      std::cerr << "[GPS] Missing parameter 'stonefish_topic' in sim mode"
-                << std::endl;
-      return false;
-    }
-
-    if (stonefish_altitude_topic_.empty()) {
-      std::cerr << "[GPS] Missing parameter 'stonefish_altitude_topic' in sim mode"
-                << std::endl;
-      return false;
-    }
-
     if (stonefish_gps_topic_.empty()) {
-      std::cerr << "[GPS] Missing parameter 'stonefish_gps_topic' in sim mode"
+      std::cerr << "[GPS] Missing parameter 'stonefish_gps_topic' or 'stonefish_topic' in sim mode"
                 << std::endl;
       return false;
     }
-/*
-    dvl_sub_ =
-      sim_node_->create_subscription<geometry_msgs::msg::TwistStamped>(
-      stonefish_topic_,
-      rclcpp::SensorDataQoS(),
-      [this](const geometry_msgs::msg::TwistStamped::SharedPtr msg)
-      {
-        std::lock_guard<std::mutex> lock(data_mutex_);
-
-        last_rx_time_ = std::chrono::steady_clock::now();
-
-        last_vx_ = msg->twist.linear.x;
-        last_vy_ = msg->twist.linear.y;
-        last_vz_ = msg->twist.linear.z;
-
-        last_confidence_ = sim_dvl_confidence_;
-      });
-*/
-    altitude_sub_ =
-      sim_node_->create_subscription<sensor_msgs::msg::Range>(
-      stonefish_altitude_topic_,
-      rclcpp::SensorDataQoS(),
-      [this](const sensor_msgs::msg::Range::SharedPtr msg)
-      {
-        std::lock_guard<std::mutex> lock(data_mutex_);
-
-        last_rx_time_ = std::chrono::steady_clock::now();
-
-        last_distance_z_ = msg->range;
-        last_distance_z_valid_ = true;
-      });
-
     holybro_gps_sub_ =
       sim_node_->create_subscription<sensor_msgs::msg::NavSatFix>(
       stonefish_gps_topic_,
@@ -347,7 +234,6 @@ bool HolybroInterface::cleanup()
     closeSocket();
   }
 
-  altitude_sub_.reset();
   holybro_gps_sub_.reset();
   sim_node_.reset();
 
@@ -372,7 +258,7 @@ bool HolybroInterface::read(std::unordered_map<std::string, double> & states)
   const double age_s =
     std::chrono::duration<double>(now - last_rx_time_).count();
 
-    if (age_s > timeout_s_) {
+  if (age_s > timeout_s_) {
     set_state_if_exists(states, "gps.latitude", 0.0);
     set_state_if_exists(states, "gps.longitude", 0.0);
     set_state_if_exists(states, "gps.altitude", 0.0);

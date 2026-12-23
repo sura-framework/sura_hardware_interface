@@ -1,67 +1,52 @@
-# catamaran_hardware_interface
+# sura_hardware_interface
 
-## Descripción general
+`ros2_control` hardware plugins of the SURA robots. They connect the controllers with the
+thrusters, the lights and the sensors, both in the real robot and in the Stonefish simulator.
 
-`catamaran_hardware_interface` implementa la interfaz hardware del catamarán usando `ros2_control`.
+| Plugin | Description |
+| --- | --- |
+| `ThrustersSystem` | Receives a force in newtons per thruster and converts it. |
+| `SensorsSystem` | Reads the sensors, each one with its own interface. |
+| `ActuatorsSystem` | Lights and other actuators. |
 
-Su función es recibir comandos de fuerza para los dos thrusters del robot a través de las interfaces de comando de `ros2_control` y traducirlos a la salida correspondiente según el entorno de ejecución:
+The parameter `environment` of each plugin selects `real` or `sim`.
 
-- **modo real**: conversión de fuerza a **PWM**
-- **modo simulación**: conversión de fuerza a **valores float para Stonefish**
+## Thrusters
 
-La interfaz hardware está implementada como un plugin de tipo `SystemInterface`.
+The force of each `<joint>/effort` command is converted with the table of the `lookup_csv`
+parameter, stored in `config/`:
 
----
+- `real`: PWM signal, through the Blue Robotics Navigator. Only available when it is built on a
+  Raspberry Pi.
+- `sim`: value published in `stonefish_topic`.
 
-## Objetivo del paquete
+| Hardware parameter | Default | Description |
+| --- | --- | --- |
+| `thruster_lpf_alpha` | `1.0` | Low-pass filter. `1.0` disables it. |
+| `thruster_pwm_ramp_rate_us_per_s` | `0.0` | Maximum change of the PWM signal. `0.0` disables it. |
+| `thruster_pwm_min_us`, `thruster_pwm_max_us` | `1100`, `1900` | Limits of the PWM signal. |
 
-Este paquete actúa como la capa que conecta el sistema de control con los actuadores del catamarán.
+If a command is not a valid number, the thruster goes to neutral and a warning is shown.
 
-La entrada al hardware es una referencia de **fuerza en newtons** para cada thruster. Esa fuerza se recibe a través de las interfaces:
+## Sensors
 
-- `left_thruster_joint/effort`
-- `right_thruster_joint/effort`
+Each sensor of the URDF chooses its driver with the parameter `interface`:
 
----
+| Interface | Sensor |
+| --- | --- |
+| `ImuInterface`, `MagnetometerInterface` | IMU and magnetometer of the Navigator |
+| `PressureInterface` | Blue Robotics pressure sensor (MS5837) |
+| `LeakInterface`, `BatteryInterface` | Leak and battery of the Navigator |
+| `GpsInterface`, `HolybroInterface` | Serial GPS and Holybro H-RTK |
+| `DvlInterface` | DVL-75 |
+| `DvlA50Interface` | Water Linked DVL A50 |
+| `AltimeterBlueboatInterface` | Ping1D altimeter |
+| `MultibeamInterface` | Multibeam sonar |
 
-## Conversión de fuerza
+With `read_rate_hz`, the sensor is read in its own thread and the control loop never waits for it.
 
-La conversión entre fuerza y salida del actuador se realiza mediante una tabla de calibración almacenada en:
+In simulation, each sensor reads the topic of its `stonefish_topic` parameter. Two exceptions:
 
-`config/thrusters_lookup.csv`
-
-Esta tabla contiene la relación entre:
-
-- fuerza en newtons
-- PWM
-- valor equivalente para Stonefish
-
-Los valores de referencia utilizados para construir esta tabla se han tomado de la caracterización del **thruster T500 de Blue Robotics** a **22 V**. :contentReference[oaicite:1]{index=1}
-
-La clase `ThrusterMapper` se encarga de:
-
-- cargar el CSV,
-- ordenar las muestras,
-- interpolar entre puntos,
-- devolver:
-  - PWM en modo real,
-  - float Stonefish en modo simulación.
-
-## Arquitectura
-
-La arquitectura actual del hardware interface es la siguiente:
-
-```text
-controller_manager
-    ↓
-controlador
-    ↓
-left_thruster_joint/effort
-right_thruster_joint/effort
-    ↓
-CatamaranSystem
-    ├── entorno real -> fuerza a PWM
-    └── entorno sim  -> fuerza a valores Stonefish
-
-
-NOTA: Actualmente solo funciona en simulador, aun no publica valores PWM
+- `HolybroInterface` uses `stonefish_gps_topic`, or `stonefish_topic` if it is not defined.
+- `BatteryInterface` without `stonefish_topic` reports a charged battery (16 V), because Stonefish
+  does not simulate it.

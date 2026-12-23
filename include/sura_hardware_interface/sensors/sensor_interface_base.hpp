@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -27,6 +28,10 @@ public:
   virtual bool cleanup() = 0;
 
   virtual bool read(std::unordered_map<std::string, double> & states) = 0;
+
+protected:
+  // In simulation, the values arrive in a subscription and are read from another thread.
+  std::mutex sim_mutex_;
 };
 
 }  // namespace sura_hardware_interface
