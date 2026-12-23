@@ -133,4 +133,12 @@
       Sensor interface for GPS readings
     </description>
   </class>
+  <class
+    name="sura_hardware_interface/HolybroInterface"
+    type="sura_hardware_interface::HolybroInterface"
+    base_class_type="sura_hardware_interface::SensorInterfaceBase">
+    <description>
+      Sensor interface for the Holybro H-RTK F9P binary UDP packets
+    </description>
+  </class>
 </library>

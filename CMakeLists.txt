@@ -93,6 +93,7 @@ add_library(${PROJECT_NAME} SHARED
   src/sensors/gps_interface.cpp
   src/sensors/dvl75_interface.cpp
   src/sensors/dvla50_interface.cpp
+  src/sensors/Holybro_h-rtk_interface.cpp
   src/sensors/leak_interface.cpp
 )
 
