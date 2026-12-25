@@ -42,9 +42,9 @@ bool ActuatorsSystem::has_parameter(
 }
 
 hardware_interface::CallbackReturn ActuatorsSystem::on_init(
-  const hardware_interface::HardwareInfo & info)
+  const hardware_interface::HardwareComponentInterfaceParams & params)
 {
-  if (hardware_interface::SystemInterface::on_init(info) !=
+  if (hardware_interface::SystemInterface::on_init(params) !=
       hardware_interface::CallbackReturn::SUCCESS)
   {
     return hardware_interface::CallbackReturn::ERROR;
@@ -61,18 +61,21 @@ hardware_interface::CallbackReturn ActuatorsSystem::on_init(
   }
 
   actuators_.clear();
-  actuators_.reserve(info_.joints.size());
+  // Actuators on a fixed joint are declared as <gpio>, the ones that move a joint as <joint>.
+  std::vector<hardware_interface::ComponentInfo> components = info_.gpios;
+  components.insert(components.end(), info_.joints.begin(), info_.joints.end());
+  actuators_.reserve(components.size());
 
-  for (const auto & joint_info : info_.joints) {
-    if (!has_parameter(joint_info, "interface")) {
+  for (const auto & component : components) {
+    if (!has_parameter(component, "interface")) {
       RCLCPP_ERROR(
         kLogger,
-        "Actuator joint '%s' has no required parameter 'interface'",
-        joint_info.name.c_str());
+        "Actuator '%s' has no required parameter 'interface'",
+        component.name.c_str());
       return hardware_interface::CallbackReturn::ERROR;
     }
 
-    const std::string interface_name = joint_info.parameters.at("interface");
+    const std::string interface_name = component.parameters.at("interface");
 
     pluginlib::UniquePtr<ActuatorInterfaceBase> actuator_interface;
 
@@ -82,22 +85,22 @@ hardware_interface::CallbackReturn ActuatorsSystem::on_init(
     } catch (const pluginlib::PluginlibException & e) {
       RCLCPP_ERROR(
         kLogger,
-        "Failed to create interface '%s' for actuator joint '%s': %s",
+        "Failed to create interface '%s' for actuator '%s': %s",
         interface_name.c_str(),
-        joint_info.name.c_str(),
+        component.name.c_str(),
         e.what());
       return hardware_interface::CallbackReturn::ERROR;
     }
 
     auto actuator = std::make_unique<ActuatorInstance>();
-    actuator->info = joint_info;
+    actuator->info = component;
     actuator->interface = std::move(actuator_interface);
 
-    for (const auto & command_interface : joint_info.command_interfaces) {
+    for (const auto & command_interface : component.command_interfaces) {
       actuator->command_states[command_interface.name] = 0.0;
     }
 
-    for (const auto & state_interface : joint_info.state_interfaces) {
+    for (const auto & state_interface : component.state_interfaces) {
       actuator->read_states[state_interface.name] = 0.0;
     }
 

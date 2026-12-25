@@ -13,7 +13,7 @@ The parameter `environment` of each plugin selects `real` or `sim`.
 
 ## Thrusters
 
-The force of each `<joint>/effort` command is converted with the table of the `lookup_csv`
+The force of each `<gpio>/effort` command is converted with the table of the `lookup_csv`
 parameter, stored in `config/`:
 
 - `real`: PWM signal, through the Blue Robotics Navigator. Only available when it is built on a

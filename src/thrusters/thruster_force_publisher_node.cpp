@@ -60,9 +60,9 @@ std::vector<std::string> extract_thruster_joints_from_ros2_control(
     ros2_control = ros2_control->NextSiblingElement("ros2_control"))
   {
     for (
-      const tinyxml2::XMLElement * joint = ros2_control->FirstChildElement("joint");
+      const tinyxml2::XMLElement * joint = ros2_control->FirstChildElement("gpio");
       joint != nullptr;
-      joint = joint->NextSiblingElement("joint"))
+      joint = joint->NextSiblingElement("gpio"))
     {
       const char * joint_name = joint->Attribute("name");
       if (joint_name == nullptr) {
@@ -90,7 +90,7 @@ std::vector<std::string> extract_thruster_joints_from_ros2_control(
   }
 
   if (joint_names.empty()) {
-    throw std::runtime_error("No effort command joints found under <ros2_control>");
+    throw std::runtime_error("No <gpio> with an effort command found under <ros2_control>");
   }
 
   return joint_names;

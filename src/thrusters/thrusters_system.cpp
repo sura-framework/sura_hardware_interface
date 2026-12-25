@@ -131,7 +131,7 @@ std::string resolve_lookup_csv_path(const std::string & lookup_csv_path)
 
 void ThrustersSystem::reset_thruster_filter()
 {
-  filtered_force_commands_.assign(info_.joints.size(), 0.0);
+  filtered_force_commands_.assign(info_.gpios.size(), 0.0);
 }
 
 double ThrustersSystem::neutral_pwm_us(std::size_t index) const
@@ -149,7 +149,7 @@ double ThrustersSystem::neutral_pwm_us(std::size_t index) const
 
 void ThrustersSystem::reset_thruster_pwm_ramp()
 {
-  last_pwm_commands_us_.assign(info_.joints.size(), 0.0);
+  last_pwm_commands_us_.assign(info_.gpios.size(), 0.0);
 
   if (!mapper_.isLoaded()) {
     std::fill(
@@ -159,7 +159,7 @@ void ThrustersSystem::reset_thruster_pwm_ramp()
     return;
   }
 
-  for (std::size_t index = 0; index < info_.joints.size(); ++index) {
+  for (std::size_t index = 0; index < info_.gpios.size(); ++index) {
     last_pwm_commands_us_[index] = neutral_pwm_us(index);
   }
 }
@@ -168,7 +168,7 @@ void ThrustersSystem::publish_zero_command()
 {
   if (environment_ == "sim" && thruster_stonefish_pub_) {
     std_msgs::msg::Float64MultiArray msg;
-    msg.data.assign(info_.joints.size(), 0.0);
+    msg.data.assign(info_.gpios.size(), 0.0);
     thruster_stonefish_pub_->publish(msg);
   } else if (environment_ == "real" && navigator_initialized_ && pwm_enabled_) {
 #ifdef TARGET_RASPBERRY
@@ -198,9 +198,9 @@ void ThrustersSystem::publish_zero_command()
 }
 
 hardware_interface::CallbackReturn ThrustersSystem::on_init(
-  const hardware_interface::HardwareInfo & info)
+  const hardware_interface::HardwareComponentInterfaceParams & params)
 {
-  if (hardware_interface::SystemInterface::on_init(info) !=
+  if (hardware_interface::SystemInterface::on_init(params) !=
       hardware_interface::CallbackReturn::SUCCESS)
   {
     return hardware_interface::CallbackReturn::ERROR;
@@ -213,16 +213,16 @@ hardware_interface::CallbackReturn ThrustersSystem::on_init(
   }
   environment_ = environment_it->second;
 
-  if (info_.joints.empty()) {
-    RCLCPP_ERROR(kLogger, "Expected at least one thruster joint");
+  if (info_.gpios.empty()) {
+    RCLCPP_ERROR(kLogger, "Expected at least one thruster. Declare each one as <gpio>");
     return hardware_interface::CallbackReturn::ERROR;
   }
 
-  for (const auto & joint : info_.joints) {
+  for (const auto & joint : info_.gpios) {
     if (joint.command_interfaces.size() != 1 || joint.command_interfaces[0].name != "effort") {
       RCLCPP_ERROR(
         kLogger,
-        "Joint %s must have exactly one command interface: effort",
+        "Thruster %s must have exactly one command interface: effort",
         joint.name.c_str());
       return hardware_interface::CallbackReturn::ERROR;
     }
@@ -230,28 +230,28 @@ hardware_interface::CallbackReturn ThrustersSystem::on_init(
     if (joint.state_interfaces.size() != 1 || joint.state_interfaces[0].name != "effort") {
       RCLCPP_ERROR(
         kLogger,
-        "Joint %s must have exactly one state interface: effort",
+        "Thruster %s must have exactly one state interface: effort",
         joint.name.c_str());
       return hardware_interface::CallbackReturn::ERROR;
     }
   }
 
-  force_commands_.assign(info_.joints.size(), 0.0);
-  force_states_.assign(info_.joints.size(), 0.0);
+  force_commands_.assign(info_.gpios.size(), 0.0);
+  force_states_.assign(info_.gpios.size(), 0.0);
   reset_thruster_filter();
   last_pwm_commands_us_.assign(
-    info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
-  stonefish_outputs_.assign(info_.joints.size(), 0.0);
-  pwm_counts_.assign(info_.joints.size(), 0U);
-  inverted_flags_.assign(info_.joints.size(), false);
-  pwm_offsets_us_.assign(info_.joints.size(), 0.0);
+    info_.gpios.size(), std::numeric_limits<double>::quiet_NaN());
+  stonefish_outputs_.assign(info_.gpios.size(), 0.0);
+  pwm_counts_.assign(info_.gpios.size(), 0U);
+  inverted_flags_.assign(info_.gpios.size(), false);
+  pwm_offsets_us_.assign(info_.gpios.size(), 0.0);
   pwm_channel_indices_.clear();
-  pwm_channel_indices_.reserve(info_.joints.size());
+  pwm_channel_indices_.reserve(info_.gpios.size());
   lookup_csv_path_.clear();
   stonefish_topic_.clear();
 
-  for (std::size_t index = 0; index < info_.joints.size(); ++index) {
-    const auto & joint = info_.joints[index];
+  for (std::size_t index = 0; index < info_.gpios.size(); ++index) {
+    const auto & joint = info_.gpios[index];
 
     try {
       const std::string joint_lookup_csv = required_joint_parameter(joint, "lookup_csv");
@@ -488,7 +488,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_configure(
 
   RCLCPP_INFO(kLogger, "ThrustersSystem configured successfully");
   RCLCPP_INFO(kLogger, "Environment: %s", environment_.c_str());
-  RCLCPP_INFO(kLogger, "Thruster joints: %zu", info_.joints.size());
+  RCLCPP_INFO(kLogger, "Thruster joints: %zu", info_.gpios.size());
   RCLCPP_INFO(kLogger, "Loaded CSV samples: %zu", mapper_.size());
   RCLCPP_INFO(kLogger, "Thruster LPF alpha: %.3f", thruster_lpf_alpha_);
   RCLCPP_INFO(
@@ -674,12 +674,12 @@ hardware_interface::CallbackReturn ThrustersSystem::on_error(
 std::vector<hardware_interface::StateInterface> ThrustersSystem::export_state_interfaces()
 {
   std::vector<hardware_interface::StateInterface> state_interfaces;
-  state_interfaces.reserve(info_.joints.size());
+  state_interfaces.reserve(info_.gpios.size());
 
-  for (std::size_t index = 0; index < info_.joints.size(); ++index) {
+  for (std::size_t index = 0; index < info_.gpios.size(); ++index) {
     state_interfaces.emplace_back(
       hardware_interface::StateInterface(
-        info_.joints[index].name, "effort", &force_states_[index]));
+        info_.gpios[index].name, "effort", &force_states_[index]));
   }
 
   return state_interfaces;
@@ -688,12 +688,12 @@ std::vector<hardware_interface::StateInterface> ThrustersSystem::export_state_in
 std::vector<hardware_interface::CommandInterface> ThrustersSystem::export_command_interfaces()
 {
   std::vector<hardware_interface::CommandInterface> command_interfaces;
-  command_interfaces.reserve(info_.joints.size());
+  command_interfaces.reserve(info_.gpios.size());
 
-  for (std::size_t index = 0; index < info_.joints.size(); ++index) {
+  for (std::size_t index = 0; index < info_.gpios.size(); ++index) {
     command_interfaces.emplace_back(
       hardware_interface::CommandInterface(
-        info_.joints[index].name, "effort", &force_commands_[index]));
+        info_.gpios[index].name, "effort", &force_commands_[index]));
   }
 
   return command_interfaces;
@@ -717,10 +717,10 @@ hardware_interface::return_type ThrustersSystem::write(
     return hardware_interface::return_type::OK;
   }
 
-  if (filtered_force_commands_.size() != info_.joints.size()) {
+  if (filtered_force_commands_.size() != info_.gpios.size()) {
     reset_thruster_filter();
   }
-  if (last_pwm_commands_us_.size() != info_.joints.size()) {
+  if (last_pwm_commands_us_.size() != info_.gpios.size()) {
     reset_thruster_pwm_ramp();
   }
 
@@ -731,14 +731,14 @@ hardware_interface::return_type ThrustersSystem::write(
   }
 #endif
 
-  for (std::size_t index = 0; index < info_.joints.size(); ++index) {
+  for (std::size_t index = 0; index < info_.gpios.size(); ++index) {
     // A command that is not a number means that a controller has failed: stop the thruster.
     // The filter would otherwise keep it forever.
     double raw_force = force_commands_[index];
     if (!std::isfinite(raw_force)) {
       RCLCPP_WARN_THROTTLE(
         kLogger, clock_, 1000, "Invalid force command for joint %s. Using 0 N",
-        info_.joints[index].name.c_str());
+        info_.gpios[index].name.c_str());
       raw_force = 0.0;
     }
 
