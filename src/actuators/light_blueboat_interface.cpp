@@ -87,19 +87,16 @@ bool LightBlueboatInterface::initialize(
 
   if (environment_ == "real") {
 #ifdef TARGET_RASPBERRY
-    navigator_access::initialize_once();
-    navigator_initialized_ = true;
-
-    // Share the Navigator PWM block with the thruster stack. We keep the same
-    // 50 Hz frequency so channel 1 can be used like a binary relay output.
+    // The PWM block is shared with the thrusters. This channel is used as a relay.
+    pwm_writer_ = PwmWriter::navigator();
+    pwm_writer_->ensure_frequency();
     navigator_access::call(
-      [&]()
+      []()
       {
-        set_pwm_freq_hz(pwm_frequency_hz_);
         set_pwm_enable(true);
-        set_pwm_channel_duty_cycle(static_cast<uintptr_t>(status_light_channel_), 1.0F);
       });
-    pwm_enabled_ = true;
+    pwm_writer_->set(static_cast<std::size_t>(status_light_channel_), PwmWriter::kAlwaysOn);
+    pwm_writer_->flush();
 #else
     return false;
 #endif
@@ -132,8 +129,7 @@ bool LightBlueboatInterface::cleanup()
 {
   active_ = false;
   initialized_ = false;
-  navigator_initialized_ = false;
-  pwm_enabled_ = false;
+  pwm_writer_.reset();
   return true;
 }
 
@@ -170,19 +166,15 @@ bool LightBlueboatInterface::write_enabled(bool enabled)
   }
 
 #ifdef TARGET_RASPBERRY
-  if (!navigator_initialized_ || !pwm_enabled_) {
+  if (!pwm_writer_) {
     return false;
   }
 
   // NavLight turns off when the signal is pulled to ground. We model the
   // logical command as enabled=true, so channel HIGH means light ON.
-  navigator_access::call(
-    [&]()
-    {
-      set_pwm_channel_duty_cycle(
-        static_cast<uintptr_t>(status_light_channel_),
-        enabled ? 1.0F : 0.0F);
-    });
+  pwm_writer_->set(
+    static_cast<std::size_t>(status_light_channel_), enabled ? PwmWriter::kAlwaysOn : 0.0);
+  pwm_writer_->commit();
   return true;
 #else
   (void)enabled;

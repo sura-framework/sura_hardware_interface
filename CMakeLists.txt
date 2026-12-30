@@ -95,6 +95,7 @@ set_target_properties(${PROJECT_NAME}_multibeam_protocol PROPERTIES
 
 add_library(${PROJECT_NAME} SHARED
   src/navigator_access.cpp
+  src/pwm_writer.cpp
   src/thrusters/thrusters_system.cpp
   src/thrusters/thruster_mapper.cpp
   src/actuators/actuators_system.cpp

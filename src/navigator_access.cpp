@@ -22,9 +22,9 @@
 namespace sura_hardware_interface::navigator_access
 {
 
-std::mutex & mutex()
+PriorityMutex & mutex()
 {
-  static std::mutex navigator_mutex;
+  static PriorityMutex navigator_mutex;
   return navigator_mutex;
 }
 
@@ -35,7 +35,7 @@ void initialize_once()
     init_flag,
     []()
     {
-      std::lock_guard<std::mutex> lock(mutex());
+      std::lock_guard<PriorityMutex> lock(mutex());
       set_raspberry_pi_version(Raspberry::Pi4);
       set_navigator_version(NavigatorVersion::Version1);
       init();

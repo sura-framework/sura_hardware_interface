@@ -25,8 +25,16 @@ parameter, stored in `config/`:
 | `thruster_lpf_alpha` | `1.0` | Low-pass filter. `1.0` disables it. |
 | `thruster_pwm_ramp_rate_us_per_s` | `0.0` | Maximum change of the PWM signal. `0.0` disables it. |
 | `thruster_pwm_min_us`, `thruster_pwm_max_us` | `1100`, `1900` | Limits of the PWM signal. |
+| `pwm_frequency_hz` | `50` | Frequency of the PWM signal, from 50 to 400. Shared with the lights. |
 
 If a command is not a valid number, the thruster goes to neutral and a warning is shown.
+
+The PWM signals of the thrusters and the lights are written from their own thread, and only when
+they change, so the control loop never waits for the I2C bus. If the control loop stops for more
+than 0.5 s, the thrusters go to neutral.
+
+Before raising `pwm_frequency_hz`, check on the bench that the speed controllers and the lights
+accept it.
 
 ## Sensors
 

@@ -176,10 +176,15 @@ bool BatteryInterface::read(std::unordered_map<std::string, double> & states)
   if (environment_ == "real") {
     double voltage_adc = 0.0;
     double current_adc = 0.0;
+    // Each reading takes more than 1 ms. Leave the board free between them.
     navigator_access::call(
       [&]()
       {
         voltage_adc = static_cast<double>(read_adc(kVoltageChannel));
+      });
+    navigator_access::call(
+      [&]()
+      {
         current_adc = static_cast<double>(read_adc(kCurrentChannel));
       });
 

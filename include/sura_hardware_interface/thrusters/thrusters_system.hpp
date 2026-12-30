@@ -28,6 +28,7 @@
 #include "realtime_tools/realtime_publisher.hpp"
 #include "std_msgs/msg/float64_multi_array.hpp"
 
+#include "sura_hardware_interface/pwm_writer.hpp"
 #include "sura_hardware_interface/thrusters/thruster_mapper.hpp"
 
 namespace sura_hardware_interface
@@ -71,7 +72,10 @@ public:
     const rclcpp::Duration & period) override;
 
 private:
+  // Real-time safe.
   void publish_zero_command();
+  // Waits until the thrusters have received the neutral command. Not real-time safe.
+  void stop_thrusters();
   void reset_thruster_filter();
   void reset_thruster_pwm_ramp();
   double neutral_pwm_us(std::size_t index) const;
@@ -91,7 +95,6 @@ private:
 
   // Reused in every cycle, so that write() does not allocate memory.
   std::vector<double> stonefish_outputs_;
-  std::vector<uint16_t> pwm_counts_;
 
   double thruster_lpf_alpha_{1.0};
   double thruster_pwm_ramp_rate_us_per_s_{0.0};
@@ -111,7 +114,9 @@ private:
 
   bool navigator_initialized_{false};
   bool pwm_enabled_{false};
-  double pwm_frequency_hz_{50.0};
+  double pwm_frequency_hz_{PwmWriter::kDefaultFrequencyHz};
+  // Only in the real robot.
+  std::shared_ptr<PwmWriter> pwm_writer_;
 
   std::vector<int> pwm_channel_indices_;
 };

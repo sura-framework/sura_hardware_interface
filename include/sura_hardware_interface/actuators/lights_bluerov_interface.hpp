@@ -14,12 +14,14 @@
 
 #pragma once
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 
 #include <hardware_interface/hardware_info.hpp>
 
 #include "sura_hardware_interface/actuators/actuator_interface_base.hpp"
+#include "sura_hardware_interface/pwm_writer.hpp"
 
 namespace sura_hardware_interface
 {
@@ -52,9 +54,8 @@ private:
   int lights_channel_{11};
   bool initialized_{false};
   bool active_{false};
-  bool navigator_initialized_{false};
-  bool pwm_enabled_{false};
-  double pwm_frequency_hz_{50.0};
+  // Only in the real robot.
+  std::shared_ptr<PwmWriter> pwm_writer_;
 };
 
 }  // namespace sura_hardware_interface

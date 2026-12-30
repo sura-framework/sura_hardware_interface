@@ -57,17 +57,6 @@ int required_channel(const hardware_interface::ComponentInfo & actuator_info)
   return std::stoi(it->second);
 }
 
-#ifdef TARGET_RASPBERRY
-uint16_t pulse_us_to_counts(double pulse_us, double freq_hz)
-{
-  const double period_us = 1e6 / freq_hz;
-  const double counts = pulse_us * 4096.0 / period_us;
-
-  const long rounded = std::lround(counts);
-  return static_cast<uint16_t>(std::clamp(rounded, 0L, 4095L));
-}
-#endif
-
 double clamp_lights_pwm(double pwm_us)
 {
   if (!std::isfinite(pwm_us)) {
@@ -104,17 +93,15 @@ bool LightsBluerovInterface::initialize(
 
   if (environment_ == "real") {
 #ifdef TARGET_RASPBERRY
-    navigator_access::initialize_once();
-    navigator_initialized_ = true;
-
+    pwm_writer_ = PwmWriter::navigator();
+    pwm_writer_->ensure_frequency();
     navigator_access::call(
-      [&]()
+      []()
       {
-        set_pwm_freq_hz(pwm_frequency_hz_);
         set_pwm_enable(true);
       });
-    pwm_enabled_ = true;
     write_pwm_us(kMinLightsPwmUs);
+    pwm_writer_->flush();
 #else
     return false;
 #endif
@@ -156,11 +143,13 @@ bool LightsBluerovInterface::cleanup()
       (void)write_command(kMinLightsPwmUs);
     }
   }
+  if (pwm_writer_) {
+    pwm_writer_->flush();
+    pwm_writer_.reset();
+  }
 
   active_ = false;
   initialized_ = false;
-  navigator_initialized_ = false;
-  pwm_enabled_ = false;
   return true;
 }
 
@@ -213,16 +202,12 @@ bool LightsBluerovInterface::write_command(double pwm_us)
 bool LightsBluerovInterface::write_pwm_us(double pwm_us)
 {
 #ifdef TARGET_RASPBERRY
-  if (!navigator_initialized_ || !pwm_enabled_) {
+  if (!pwm_writer_) {
     return false;
   }
 
-  const uint16_t counts = pulse_us_to_counts(clamp_lights_pwm(pwm_us), pwm_frequency_hz_);
-  navigator_access::call(
-    [&]()
-    {
-      set_pwm_channel_value(static_cast<uintptr_t>(lights_channel_), counts);
-    });
+  pwm_writer_->set(static_cast<std::size_t>(lights_channel_), clamp_lights_pwm(pwm_us));
+  pwm_writer_->commit();
   return true;
 #else
   (void)pwm_us;

@@ -14,6 +14,10 @@
 
 #pragma once
 
+#ifdef TARGET_RASPBERRY
+#include <pthread.h>
+#endif
+
 #include <mutex>
 #include <utility>
 
@@ -22,12 +26,36 @@ namespace sura_hardware_interface::navigator_access
 
 #ifdef TARGET_RASPBERRY
 void initialize_once();
-std::mutex & mutex();
+// The thread that holds the board gets the priority of the one that waits for it. With a normal
+// mutex, a sensor thread stopped by any other process could delay the thrusters.
+class PriorityMutex
+{
+public:
+  PriorityMutex()
+  {
+    pthread_mutexattr_t attributes;
+    pthread_mutexattr_init(&attributes);
+    pthread_mutexattr_setprotocol(&attributes, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&mutex_, &attributes);
+    pthread_mutexattr_destroy(&attributes);
+  }
+  ~PriorityMutex() {pthread_mutex_destroy(&mutex_);}
+  PriorityMutex(const PriorityMutex &) = delete;
+  PriorityMutex & operator=(const PriorityMutex &) = delete;
+
+  void lock() {pthread_mutex_lock(&mutex_);}
+  void unlock() {pthread_mutex_unlock(&mutex_);}
+
+private:
+  pthread_mutex_t mutex_;
+};
+
+PriorityMutex & mutex();
 
 template<typename Callable>
 decltype(auto) call(Callable && callable)
 {
-  std::lock_guard<std::mutex> lock(mutex());
+  std::lock_guard<PriorityMutex> lock(mutex());
   return std::forward<Callable>(callable)();
 }
 #else

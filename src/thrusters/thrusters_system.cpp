@@ -38,16 +38,9 @@ namespace
 const rclcpp::Logger kLogger = rclcpp::get_logger("sura_hardware_interface");
 constexpr const char * kThrusterLpfAlphaEnv = "BLUEBOAT_THRUSTER_LPF_ALPHA";
 
-#ifdef TARGET_RASPBERRY
-static uint16_t pulse_us_to_counts(double pulse_us, double freq_hz)
-{
-  const double period_us = 1e6 / freq_hz;
-  const double counts = pulse_us * 4096.0 / period_us;
-
-  const long rounded = std::lround(counts);
-  return static_cast<uint16_t>(std::clamp(rounded, 0L, 4095L));
-}
-#endif
+// Lowest and highest PWM frequency accepted. The highest leaves room for a pulse of 1900 us.
+constexpr double kMinPwmFrequencyHz = 50.0;
+constexpr double kMaxPwmFrequencyHz = 400.0;
 
 bool parse_bool_parameter(const std::string & value)
 {
@@ -178,6 +171,14 @@ void ThrustersSystem::reset_thruster_pwm_ramp()
   }
 }
 
+void ThrustersSystem::stop_thrusters()
+{
+  publish_zero_command();
+  if (pwm_writer_) {
+    pwm_writer_->flush();
+  }
+}
+
 void ThrustersSystem::publish_zero_command()
 {
   if (environment_ == "sim" && thruster_stonefish_pub_) {
@@ -185,29 +186,11 @@ void ThrustersSystem::publish_zero_command()
     msg.data.assign(info_.joints.size(), 0.0);
     thruster_stonefish_pub_->publish(msg);
   } else if (environment_ == "real" && navigator_initialized_ && pwm_enabled_) {
-#ifdef TARGET_RASPBERRY
-    try {
-      navigator_access::call(
-        [&]()
-        {
-          for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
-            const double neutral_pulse_us = neutral_pwm_us(index);
-
-            set_pwm_channel_value(
-              static_cast<uintptr_t>(pwm_channel_indices_[index]),
-              pulse_us_to_counts(neutral_pulse_us, pwm_frequency_hz_));
-          }
-        });
-    } catch (const std::exception & e) {
-      RCLCPP_ERROR(kLogger, "Failed to send neutral PWM command: %s", e.what());
-    } catch (...) {
-      RCLCPP_ERROR(kLogger, "Failed to send neutral PWM command: unknown error");
+    for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
+      pwm_writer_->set(
+        static_cast<std::size_t>(pwm_channel_indices_[index]), neutral_pwm_us(index));
     }
-#else
-    RCLCPP_ERROR(
-      kLogger,
-      "Real environment requested, but hardware backend is not available on this architecture");
-#endif
+    pwm_writer_->commit();
   }
 }
 
@@ -256,7 +239,6 @@ hardware_interface::CallbackReturn ThrustersSystem::on_init(
   last_pwm_commands_us_.assign(
     info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
   stonefish_outputs_.assign(info_.joints.size(), 0.0);
-  pwm_counts_.assign(info_.joints.size(), 0U);
   inverted_flags_.assign(info_.joints.size(), false);
   pwm_offsets_us_.assign(info_.joints.size(), 0.0);
   pwm_channel_indices_.clear();
@@ -387,6 +369,14 @@ hardware_interface::CallbackReturn ThrustersSystem::on_init(
       thruster_pwm_max_us_ = 1900.0;
     }
 
+    const std::string pwm_frequency_value =
+      optional_hardware_parameter(info_, "pwm_frequency_hz");
+    pwm_frequency_hz_ = pwm_frequency_value.empty() ?
+      PwmWriter::kDefaultFrequencyHz : parse_double_parameter(pwm_frequency_value);
+    if (!(pwm_frequency_hz_ >= kMinPwmFrequencyHz && pwm_frequency_hz_ <= kMaxPwmFrequencyHz)) {
+      throw std::runtime_error("pwm_frequency_hz must be between 50 and 400");
+    }
+
     if (thruster_pwm_min_us_ > thruster_pwm_max_us_) {
       throw std::runtime_error(
         "thruster_pwm_min_us must be less than or equal to thruster_pwm_max_us");
@@ -453,24 +443,22 @@ hardware_interface::CallbackReturn ThrustersSystem::on_configure(
     }
 
     try {
-      navigator_access::initialize_once();
+      pwm_writer_ = PwmWriter::navigator();
+      pwm_writer_->set_frequency(pwm_frequency_hz_);
       navigator_initialized_ = true;
 
       navigator_access::call(
-        [&]()
+        []()
         {
-          set_pwm_freq_hz(pwm_frequency_hz_);
           set_pwm_enable(true);
-
-          for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
-            const double neutral_pulse_us = neutral_pwm_us(index);
-
-            set_pwm_channel_value(
-              static_cast<uintptr_t>(pwm_channel_indices_[index]),
-              pulse_us_to_counts(neutral_pulse_us, pwm_frequency_hz_));
-          }
         });
       pwm_enabled_ = true;
+
+      for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
+        pwm_writer_->set_safe_pulse(
+          static_cast<std::size_t>(pwm_channel_indices_.at(index)), neutral_pwm_us(index));
+      }
+      stop_thrusters();
 
       RCLCPP_INFO(kLogger, "Navigator initialized successfully");
       RCLCPP_INFO(kLogger, "PWM enabled at %.2f Hz", pwm_frequency_hz_);
@@ -528,7 +516,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_cleanup(
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
 
-  publish_zero_command();
+  stop_thrusters();
 
 #ifdef TARGET_RASPBERRY
   if (environment_ == "real" && navigator_initialized_) {
@@ -568,7 +556,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_shutdown(
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
 
-  publish_zero_command();
+  stop_thrusters();
 
 #ifdef TARGET_RASPBERRY
   if (environment_ == "real" && navigator_initialized_) {
@@ -607,7 +595,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_activate(
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
 
-  publish_zero_command();
+  stop_thrusters();
 
   RCLCPP_INFO(kLogger, "ThrustersSystem activated");
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -623,7 +611,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_deactivate(
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
 
-  publish_zero_command();
+  stop_thrusters();
 
 #ifdef TARGET_RASPBERRY
   if (environment_ == "real" && navigator_initialized_) {
@@ -656,7 +644,7 @@ hardware_interface::CallbackReturn ThrustersSystem::on_error(
   reset_thruster_filter();
   reset_thruster_pwm_ramp();
 
-  publish_zero_command();
+  stop_thrusters();
 
 #ifdef TARGET_RASPBERRY
   if (environment_ == "real" && navigator_initialized_) {
@@ -790,7 +778,9 @@ hardware_interface::return_type ThrustersSystem::write(
       last_pwm_commands_us_[index] = pulse_us;
     }
 
-    pwm_counts_[index] = pulse_us_to_counts(pulse_us, pwm_frequency_hz_);
+    if (environment_ == "real" && pwm_writer_) {
+      pwm_writer_->set(static_cast<std::size_t>(pwm_channel_indices_[index]), pulse_us);
+    }
 #endif
   }
 
@@ -808,21 +798,9 @@ hardware_interface::return_type ThrustersSystem::write(
       return hardware_interface::return_type::ERROR;
     }
 
-    try {
-      navigator_access::call(
-        [&]()
-        {
-          for (std::size_t index = 0; index < pwm_channel_indices_.size(); ++index) {
-            set_pwm_channel_value(
-              static_cast<uintptr_t>(pwm_channel_indices_[index]),
-              pwm_counts_[index]);
-          }
-        });
-    } catch (const std::exception & e) {
-      RCLCPP_ERROR(kLogger, "Failed to write PWM to Navigator: %s", e.what());
-      return hardware_interface::return_type::ERROR;
-    } catch (...) {
-      RCLCPP_ERROR(kLogger, "Failed to write PWM to Navigator: unknown error");
+    pwm_writer_->commit();
+    if (pwm_writer_->failed()) {
+      RCLCPP_ERROR(kLogger, "Failed to write PWM to Navigator");
       return hardware_interface::return_type::ERROR;
     }
 #endif
